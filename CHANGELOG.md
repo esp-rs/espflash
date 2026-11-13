@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Secure Download Mode is only assumed when the ROM loader rejects reading a register as an unsupported command, like esptool. A chip that does not answer, e.g. with `--before no-reset-no-sync` while the application runs, is reported as a connection error instead of with a false Secure Download Mode warning. Connecting to an ESP32 no longer waits for two 3 s timeouts, as commands that the ROM loader does not support now fail at once (#1145)
 - Errors such as `erase-region` with an unaligned address or `--no-stub`, a `--format` that contradicts the ELF image and a chip that does not match the ELF image show their error code and help (#1148)
 - With `--non-interactive`, the monitor no longer switches the terminal to raw mode or reads keys from it when stdin is not a terminal, e.g. redirected from `/dev/null`, or when espflash runs in the background, e.g. under `timeout`. It used to stop in the background and leave the terminal in raw mode when killed (#1159)
+- Over USB-Serial-JTAG, every command disables the RTC watchdog and makes the super watchdog feed itself when connecting, like esptool, on every chip with USB-Serial-JTAG. Only flashing disabled the RTC watchdog before, not on ESP32-C6, ESP32-H2, ESP32-H21 and ESP32-H4, and the super watchdog never
 
 ### Removed
 
