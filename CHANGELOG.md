@@ -28,9 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - The `write-bin` help text no longer says it can write to a partition. It only accepts an address (#1135)
+- `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 
 ### Fixed
 
+- Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
 - An explicitly given `--port` that is a character device but not among the enumerated serial ports, e.g. an on-chip UART of an embedded Linux board, is used instead of failing with "serial port not found" (#1122)
 - `list-ports` prints USB IDs as `VID:PID` instead of `PID:VID` (#1112)
 - Port names are no longer printed twice on Windows (#1112)
