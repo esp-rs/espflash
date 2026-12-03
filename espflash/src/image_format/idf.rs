@@ -442,10 +442,11 @@ impl<'a> IdfBootloaderFormat<'a> {
 
         header.write_flash_config(
             flash_data.flash_settings.size.unwrap_or_default(),
-            flash_data
-                .flash_settings
-                .freq
-                .unwrap_or(flash_data.chip.default_flash_frequency()),
+            flash_data.flash_settings.freq.unwrap_or_else(|| {
+                flash_data
+                    .chip
+                    .default_flash_frequency(chip_revision.unwrap_or(min_chip_rev))
+            }),
             flash_data.chip,
         )?;
 
@@ -1194,6 +1195,22 @@ mod tests {
         assert!(is_bundled(bootloader, bundled.dio));
         assert_eq!(bootloader[2], bundled.dio[2]);
         assert!(sha256_valid(bootloader));
+    }
+
+    #[test]
+    fn defaults_match_esp_idf() {
+        for chip in CHIPS_40MHZ {
+            // 40 MHz is encoded as 0x0, 80 MHz (60 MHz on the ESP32-C2) as 0xF.
+            // The ESP32-P4 test ELF requires v3.0, so it gets 80 MHz.
+            let freq = if chip == Chip::Esp32 { 0x0 } else { 0xF };
+            let segments = image(chip, None);
+            let (bootloader, app) = (&segments[0], &segments[2]);
+
+            for header in [bootloader, app] {
+                assert_eq!(header[2], FlashMode::Dio as u8, "{chip}");
+                assert_eq!(header[3] & 0xF, freq, "{chip}");
+            }
+        }
     }
 
     #[test]

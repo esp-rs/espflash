@@ -404,20 +404,26 @@ impl Chip {
         }
     }
 
-    /// Returns the default flash frequency for the [Chip].
-    pub fn default_flash_frequency(&self) -> FlashFrequency {
+    /// Returns the default flash frequency for the [Chip], matching the
+    /// defaults of ESP-IDF.
+    ///
+    /// `revision` is the chip revision the image is built for, in the format
+    /// `major * 100 + minor`.
+    pub fn default_flash_frequency(&self, revision: u16) -> FlashFrequency {
         match self {
-            Chip::Esp32
-            | Chip::Esp32c3
+            Chip::Esp32 => FlashFrequency::_40Mhz,
+            Chip::Esp32p4 if revision < 300 => FlashFrequency::_40Mhz,
+            Chip::Esp32c3
             | Chip::Esp32c5
             | Chip::Esp32c6
             | Chip::Esp32c61
             | Chip::Esp32p4
             | Chip::Esp32s2
             | Chip::Esp32s3
-            | Chip::Esp32s31 => FlashFrequency::_40Mhz,
-            Chip::Esp32c2 => FlashFrequency::_30Mhz,
-            Chip::Esp32h2 | Chip::Esp32h21 | Chip::Esp32h4 => FlashFrequency::_24Mhz,
+            | Chip::Esp32s31 => FlashFrequency::_80Mhz,
+            Chip::Esp32c2 => FlashFrequency::_60Mhz,
+            // ESP-IDF's 64 MHz default is written to the image header as 48 MHz
+            Chip::Esp32h2 | Chip::Esp32h21 | Chip::Esp32h4 => FlashFrequency::_48Mhz,
         }
     }
 
@@ -2333,6 +2339,35 @@ mod tests {
     #[test]
     fn other_chips_keep_their_metadata_windows() {
         assert!(!Chip::Esp32c5.addr_is_flash(0x5000_0000));
+    }
+
+    #[test]
+    fn default_flash_frequency_matches_esp_idf() {
+        use FlashFrequency::*;
+
+        for (chip, revision, freq) in [
+            (Chip::Esp32, 0, _40Mhz),
+            (Chip::Esp32c2, 0, _60Mhz),
+            (Chip::Esp32c3, 0, _80Mhz),
+            (Chip::Esp32c5, 0, _80Mhz),
+            (Chip::Esp32c6, 0, _80Mhz),
+            (Chip::Esp32c61, 0, _80Mhz),
+            (Chip::Esp32h2, 0, _48Mhz),
+            (Chip::Esp32h21, 0, _48Mhz),
+            (Chip::Esp32h4, 0, _48Mhz),
+            (Chip::Esp32p4, 0, _40Mhz),
+            (Chip::Esp32p4, 299, _40Mhz),
+            (Chip::Esp32p4, 300, _80Mhz),
+            (Chip::Esp32s2, 0, _80Mhz),
+            (Chip::Esp32s3, 0, _80Mhz),
+            (Chip::Esp32s31, 0, _80Mhz),
+        ] {
+            assert_eq!(chip.default_flash_frequency(revision), freq, "{chip}");
+            assert!(
+                chip.flash_frequency_encodings().contains_key(&freq),
+                "{chip}"
+            );
+        }
     }
 }
 
