@@ -537,7 +537,7 @@ pub fn checksum_md5(args: &ChecksumMd5Args, config: &Config) -> Result<()> {
 
 /// List the available serial ports.
 pub fn list_ports(args: &ListPortsArgs, config: &PortConfig) -> Result<()> {
-    let mut ports: Vec<SerialPortInfo> = serial::detect_usb_serial_ports(true)?
+    let mut ports: Vec<SerialPortInfo> = serial::detect_usb_serial_ports(args.list_all_ports)?
         .into_iter()
         .filter(|p| args.list_all_ports || serial::known_ports_filter(p, config))
         .collect();
