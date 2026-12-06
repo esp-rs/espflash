@@ -78,7 +78,14 @@ pub struct ConnectArgs {
     #[arg(short = 'B', long, env = "ESPFLASH_BAUD")]
     pub baud: Option<u32>,
     /// Reset operation to perform before connecting to the target
-    #[arg(short = 'b', long, default_value = "default-reset")]
+    ///
+    /// `no-reset-no-sync` skips chip detection, so it requires `--chip`.
+    #[arg(
+        short = 'b',
+        long,
+        default_value = "default-reset",
+        requires_if("no-reset-no-sync", "chip")
+    )]
     pub before: ResetBeforeOperation,
     /// Target device
     #[arg(short = 'c', long)]
@@ -1493,6 +1500,39 @@ mod test {
     struct TestParser {
         #[clap(flatten)]
         args: IdfFormatArgs,
+    }
+
+    #[derive(Parser)]
+    struct ConnectTestParser {
+        #[clap(flatten)]
+        args: ConnectArgs,
+    }
+
+    #[test]
+    fn test_no_reset_no_sync_requires_chip() {
+        // Without --chip, the error must come from argument parsing, before any port
+        // is opened: Flasher::connect would only report it after timing out on the
+        // Secure Download Mode probe.
+        let err = ConnectTestParser::try_parse_from(["command", "--before", "no-reset-no-sync"])
+            .err()
+            .expect("--before no-reset-no-sync without --chip must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+
+        let parser = ConnectTestParser::try_parse_from([
+            "command",
+            "--before",
+            "no-reset-no-sync",
+            "--chip",
+            "esp32s3",
+        ])
+        .unwrap();
+        assert_eq!(parser.args.before, ResetBeforeOperation::NoResetNoSync);
+        assert_eq!(parser.args.chip, Some(Chip::Esp32s3));
+
+        // Other reset modes still detect the chip.
+        for before in ["default-reset", "no-reset", "usb-reset"] {
+            assert!(ConnectTestParser::try_parse_from(["command", "--before", before]).is_ok());
+        }
     }
 
     #[test]
