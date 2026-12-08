@@ -11,7 +11,7 @@
 //! in our monitor the output is displayed immediately upon reading.
 
 use std::{
-    io::{self, ErrorKind, Read, Write, stdout},
+    io::{self, ErrorKind, IsTerminal, Read, Write, stdout},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -96,6 +96,16 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Returns whether the monitor reads keys from the terminal.
+///
+/// Without a terminal on stdin, e.g. in a script that redirects it, nobody
+/// types into the monitor. Reading keys would still open the controlling
+/// terminal and switch it to raw mode, which stops a monitor running in the
+/// background (`SIGTTOU`) and takes CTRL+C away from the script.
+fn reads_keys(non_interactive: bool) -> bool {
+    !non_interactive || io::stdin().is_terminal()
+}
+
 /// Open a serial monitor on the given serial port, using the given input
 /// parser.
 pub fn monitor(
@@ -140,9 +150,10 @@ pub fn monitor(
         };
     }
 
+    let read_keys = reads_keys(non_interactive);
     // We are in raw mode until `_raw_mode` is dropped (ie. this function
     // returns).
-    let _raw_mode = RawModeGuard::new();
+    let _raw_mode = read_keys.then(RawModeGuard::new);
 
     let firmware_elf = elfs.first().map(|v| &**v);
     let stdout = stdout();
@@ -179,7 +190,7 @@ pub fn monitor(
     let mut download_mode = (pid == USB_SERIAL_JTAG_PID).then(DownloadModeDetector::default);
 
     let mut buff = [0; 1024];
-    let mut user_input_handler = InputHandler::new(pid, non_interactive);
+    let mut user_input_handler = read_keys.then(|| InputHandler::new(pid, non_interactive));
     loop {
         let read_count = match serial.read(&mut buff) {
             Ok(count) => count,
@@ -217,7 +228,9 @@ pub fn monitor(
             );
         }
 
-        if !user_input_handler.handle(&mut serial)? {
+        if let Some(handler) = &mut user_input_handler
+            && !handler.handle(&mut serial)?
+        {
             break;
         }
     }
@@ -230,11 +243,16 @@ pub fn monitor(
 /// Returns `None` if the user pressed CTRL+C while waiting.
 fn reopen(port_name: &str, baud: u32, non_interactive: bool) -> Result<Option<Port>> {
     warn!("Serial port {port_name} disconnected, waiting for it to reappear");
+    let read_keys = reads_keys(non_interactive);
     loop {
-        let key = match key_event() {
-            Ok(key) => key,
-            Err(_) if non_interactive => None,
-            Err(err) => return Err(err).into_diagnostic(),
+        let key = if read_keys {
+            match key_event() {
+                Ok(key) => key,
+                Err(_) if non_interactive => None,
+                Err(err) => return Err(err).into_diagnostic(),
+            }
+        } else {
+            None
         };
         if let Some(key) = key
             && key.kind == KeyEventKind::Press
