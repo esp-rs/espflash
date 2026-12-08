@@ -19,8 +19,8 @@ pub mod serial;
 
 /// Trait for parsing input data.
 pub trait InputParser {
-    /// Feeds the parser with new data.
-    fn feed(&mut self, bytes: &[u8], out: &mut dyn Write);
+    /// Feeds the parser with new data, and writes what it decodes to `out`.
+    fn feed(&mut self, bytes: &[u8], out: &mut dyn Write) -> std::io::Result<()>;
 }
 
 // Pattern to much a function address in serial output.
