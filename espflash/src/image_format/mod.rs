@@ -286,6 +286,11 @@ fn segments<'a>(chip: Chip, elf: &'a ElfFile<'a>) -> impl Iterator<Item = Segmen
 /// Returns the ELF load address of the section at `vaddr` if it differs from
 /// `vaddr` and is not in flash, and `vaddr` otherwise.
 ///
+/// A load address that does not fit in 32 bits is ignored, and the section
+/// stays at its run address, like a load address in flash. The direct boot
+/// format places sections at their load address only, so it returns an error
+/// for such a load address instead.
+///
 /// The bootloader cannot place a segment in flash, so a load address in flash
 /// marks data that the application copies at startup.
 fn load_address(chip: Chip, elf: &ElfFile<'_>, vaddr: u32) -> u32 {
@@ -298,7 +303,10 @@ fn load_address(chip: Chip, elf: &ElfFile<'_>, vaddr: u32) -> u32 {
             let start = phdr.p_vaddr(endian);
             (start..start.saturating_add(phdr.p_memsz(endian))).contains(&vaddr)
         })
-        .map(|phdr| phdr.p_paddr(endian) + (vaddr - phdr.p_vaddr(endian)));
+        .and_then(|phdr| {
+            phdr.p_paddr(endian)
+                .checked_add(vaddr - phdr.p_vaddr(endian))
+        });
 
     match lma {
         Some(lma) if lma != vaddr && !chip.addr_is_flash(lma) => lma,
@@ -369,5 +377,23 @@ mod test {
         // their run address.
         assert!(segments.contains(&(0x50108100, 0x14)), "{segments:x?}");
         assert!(segments.contains(&(0x50108114, 4)), "{segments:x?}");
+    }
+
+    #[test]
+    fn test_load_address_past_the_end_of_the_address_space_is_ignored() {
+        let mut elf_data: Vec<u8> = std::fs::read("tests/data/esp32c6").unwrap();
+        // The first program header loads `.trap` and, 0x650 bytes after it,
+        // `.rwtext`
+        let program_headers = u32::from_le_bytes(elf_data[0x1C..0x20].try_into().unwrap());
+        let paddr = program_headers as usize + 12;
+        elf_data[paddr..][..4].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
+
+        let elf = ElfFile::parse(elf_data.as_slice()).unwrap();
+        let segments = segments(Chip::Esp32c6, &elf)
+            .map(|seg| (seg.addr, seg.size()))
+            .collect::<Vec<_>>();
+
+        assert!(segments.contains(&(0xFFFF_FF00, 0x650)), "{segments:x?}");
+        assert!(segments.contains(&(0x4080_0650, 0x6C0)), "{segments:x?}");
     }
 }

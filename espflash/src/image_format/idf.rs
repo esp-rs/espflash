@@ -8,10 +8,11 @@ use std::{
     io::Write,
     iter::once,
     mem::size_of,
+    ops::Range,
     path::Path,
 };
 
-use bytemuck::{Pod, Zeroable, bytes_of, from_bytes, pod_read_unaligned};
+use bytemuck::{Pod, Zeroable, bytes_of, pod_read_unaligned};
 use esp_idf_part::{AppType, DataType, Flags, Partition, PartitionTable, SubType, Type};
 use log::warn;
 use miette::{IntoDiagnostic, Result};
@@ -49,6 +50,10 @@ const BUNDLED_PARTITION_TABLE_OFFSET: u32 = 0x8000;
 
 /// The flash space of the partition table, from its offset
 const PARTITION_TABLE_SIZE: u32 = 0x1000;
+
+/// The most partitions that the binary partition table holds. It takes at
+/// most 0xC00 bytes, 32 for each partition and 32 for its MD5 digest.
+const MAX_PARTITIONS: usize = 0xC00 / 32 - 1;
 
 /// The bundled bootloaders for one chip and crystal frequency.
 #[derive(Clone, Copy)]
@@ -377,13 +382,21 @@ impl<'a> IdfBootloaderFormat<'a> {
         let partition_table = if let Some(partition_table_path) = partition_table_path {
             let data = fs::read(partition_table_path)
                 .map_err(|e| Error::FileOpenError(partition_table_path.display().to_string(), e))?;
-            PartitionTable::try_from(data)?
+            parse_partition_table(data)?
         } else {
             default_partition_table(
                 flash_data.chip,
                 flash_data.flash_settings.size.map(|v| v.size()),
             )
         };
+
+        let count = partition_table.partitions().len();
+        if count > MAX_PARTITIONS {
+            return Err(Error::TooManyPartitions {
+                count,
+                max: MAX_PARTITIONS,
+            });
+        }
 
         let flash_size = flash_data.flash_settings.size.unwrap_or_default();
         if partition_table
@@ -419,21 +432,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         };
 
         // fetch the generated header from the bootloader
-        let mut calc_bootloader_size = 0;
-        let bootloader_header_size = size_of::<ImageHeader>();
-        calc_bootloader_size += bootloader_header_size;
-        let mut header: ImageHeader = *from_bytes(&bootloader[0..bootloader_header_size]);
-        if header.magic != ESP_MAGIC {
-            return Err(Error::InvalidBootloader);
-        }
-
-        for _ in 0..header.segment_count {
-            let segment: SegmentHeader = *from_bytes(
-                &bootloader
-                    [calc_bootloader_size..calc_bootloader_size + size_of::<SegmentHeader>()],
-            );
-            calc_bootloader_size += segment.length as usize + size_of::<SegmentHeader>();
-        }
+        let (mut header, bootloader_sha) = bootloader_layout(&bootloader)?;
 
         // update the header if a user has specified any custom arguments
         if let Some(mode) = flash_data.flash_settings.mode {
@@ -461,25 +460,16 @@ impl<'a> IdfBootloaderFormat<'a> {
         );
 
         // The header was modified so we need to recalculate the hash of the
-        // bootloader. The hash is at the end of the bootloader segments and
-        // 1-byte checksum at the end of a 16-byte padded boundary.
-        //
-        // Source: Point 3 of <https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32c3/api-reference/system/app_image_format.html>
-        calc_bootloader_size += 1; // add checksum size
-        calc_bootloader_size = calc_bootloader_size + ((16 - (calc_bootloader_size % 16)) % 16);
-        let bootloader_sha_start = calc_bootloader_size;
-        calc_bootloader_size += 32; // add sha256 size
-        let bootloader_sha_end = calc_bootloader_size;
-
+        // bootloader.
         let mut hasher = Sha256::new();
-        hasher.update(&bootloader[..bootloader_sha_start]);
+        hasher.update(&bootloader[..bootloader_sha.start]);
         let hash = hasher.finalize();
         log::debug!(
             "Updating bootloader SHA256 from {} to {}",
-            encode_hex(&bootloader[bootloader_sha_start..bootloader_sha_end]),
+            encode_hex(&bootloader[bootloader_sha.clone()]),
             encode_hex(hash)
         );
-        bootloader.to_mut()[bootloader_sha_start..bootloader_sha_end].copy_from_slice(&hash);
+        bootloader.to_mut()[bootloader_sha].copy_from_slice(&hash);
 
         // write the header of the app
         // use the same settings as the bootloader
@@ -498,10 +488,10 @@ impl<'a> IdfBootloaderFormat<'a> {
         // possibility of them overlapping, and then do the padding.
         let mut flash_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
             rom_segments(flash_data.chip, &elf).collect(),
-        ));
+        )?)?;
         let mut ram_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
             ram_segments(flash_data.chip, &elf).collect(),
-        ));
+        )?)?;
 
         let mut checksum = ESP_CHECKSUM_MAGIC;
         let mut segment_count = 0;
@@ -511,11 +501,14 @@ impl<'a> IdfBootloaderFormat<'a> {
         // okay to reorder them now.
         let app_desc_addr = if let Some(appdesc) = elf.section_by_name(".flash.appdesc") {
             let address = appdesc.address() as u32;
-            let Some(segment_position) = flash_segments
-                .iter_mut()
-                .position(|s| s.addr <= address && s.addr + s.size() > address)
+            let holds_app_descriptor = |s: &Segment<'_>| {
+                s.addr <= address
+                    && u64::from(address - s.addr) + size_of::<AppDescriptor>() as u64
+                        <= u64::from(s.size())
+            };
+            let Some(segment_position) = flash_segments.iter().position(holds_app_descriptor)
             else {
-                unreachable!("appdesc segment not found");
+                return Err(AppDescriptorError::NotInFlash(address).into());
             };
 
             // We need to place the segment to the first position
@@ -552,7 +545,12 @@ impl<'a> IdfBootloaderFormat<'a> {
 
             if app_descriptor.mmu_page_size != 0 {
                 // Read page size from the app descriptor
-                Some(1 << app_descriptor.mmu_page_size)
+                let page_size = 1u32
+                    .checked_shl(app_descriptor.mmu_page_size.into())
+                    .ok_or(AppDescriptorError::InvalidMmuPageSize(
+                        app_descriptor.mmu_page_size,
+                    ))?;
+                Some(page_size)
             } else {
                 // Infer from the app descriptor alignment
 
@@ -713,17 +711,26 @@ impl<'a> IdfBootloaderFormat<'a> {
         // the bundled bootloader. For another bootloader, we need to assume
         // that the partition offset is (first partition offset) - 0x1000,
         // since this is the most common case.
-        let partition_table_offset = partition_table_offset.unwrap_or_else(|| {
-            if bootloader_path.is_none() {
-                return BUNDLED_PARTITION_TABLE_OFFSET;
+        let partition_table_offset = match partition_table_offset {
+            Some(offset) => offset,
+            None if bootloader_path.is_none() => BUNDLED_PARTITION_TABLE_OFFSET,
+            None => {
+                let partitions = partition_table.partitions();
+                // Not empty: the table has the app partition found above
+                let first_partition = partitions
+                    .iter()
+                    .min_by(|a, b| a.offset().cmp(&b.offset()))
+                    .unwrap();
+                first_partition
+                    .offset()
+                    .checked_sub(PARTITION_TABLE_SIZE)
+                    .ok_or_else(|| Error::PartitionBelowPartitionTable {
+                        name: first_partition.name(),
+                        partition_offset: first_partition.offset(),
+                        table_end: PARTITION_TABLE_SIZE,
+                    })?
             }
-            let partitions = partition_table.partitions();
-            let first_partition = partitions
-                .iter()
-                .min_by(|a, b| a.offset().cmp(&b.offset()))
-                .unwrap();
-            first_partition.offset() - PARTITION_TABLE_SIZE
-        });
+        };
 
         if bundled_bootloader_misses_partition_table(bootloader_path, partition_table_offset) {
             bootloader_warnings.push(format!(
@@ -785,6 +792,7 @@ impl<'a> IdfBootloaderFormat<'a> {
 
         let partition_table_segment = Segment {
             addr: self.partition_table_offset,
+            // Cannot fail: the constructor refuses more than `MAX_PARTITIONS`
             data: Cow::Owned(self.partition_table.to_bin().unwrap()),
         };
 
@@ -901,14 +909,37 @@ fn segment_padding(offset: usize, segment: &Segment<'_>, align_to: u32) -> u32 {
     }
 }
 
+/// Returns the address after the end of `segment`.
+fn segment_end(segment: &Segment<'_>) -> Result<u32, Error> {
+    segment.addr.checked_add(segment.size()).ok_or_else(|| {
+        Error::InvalidElf(
+            format!(
+                "The segment at {:#010x} ends past the end of the address space",
+                segment.addr
+            )
+            .into(),
+        )
+    })
+}
+
 /// Merge adjacent segments into one.
-fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
+fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Result<Vec<Segment<'_>>, Error> {
     segments.sort();
 
     let mut merged: Vec<Segment<'_>> = Vec::with_capacity(segments.len());
     for segment in segments {
         if let Some(last) = merged.last_mut() {
-            let last_end = last.addr + last.size();
+            let last_end = segment_end(last)?;
+            if last_end > segment.addr {
+                return Err(Error::InvalidElf(
+                    format!(
+                        "The segment at {:#010x} overlaps the segment at {:#010x}",
+                        segment.addr, last.addr
+                    )
+                    .into(),
+                ));
+            }
+
             if last_end == segment.addr {
                 *last += segment.data();
                 continue;
@@ -918,7 +949,7 @@ fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
             // they would either be contiguous, or overlap, if the
             // first segment was 4-byte aligned.
             let max_padding = (4 - last_end % 4) % 4;
-            if last_end + max_padding >= segment.addr {
+            if last_end.saturating_add(max_padding) >= segment.addr {
                 *last += &[0u8; 4][..(segment.addr - last_end) as usize];
                 *last += segment.data();
                 continue;
@@ -928,12 +959,73 @@ fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
         merged.push(segment)
     }
 
-    merged
+    Ok(merged)
 }
 
-fn pad_align_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
-    segments.iter_mut().for_each(|segment| segment.pad_align(4));
-    segments
+/// Pads each segment to 4 bytes, and checks that it still ends within the
+/// address space.
+fn pad_align_segments(mut segments: Vec<Segment<'_>>) -> Result<Vec<Segment<'_>>, Error> {
+    for segment in &mut segments {
+        segment.pad_align(4);
+        segment_end(segment)?;
+    }
+    Ok(segments)
+}
+
+/// Returns the header of the bootloader image `bootloader` and the range of
+/// its SHA-256 digest.
+///
+/// The digest follows the segments and the 1-byte checksum, which is padded
+/// to a 16-byte boundary.
+///
+/// Source: Point 3 of <https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32c3/api-reference/system/app_image_format.html>
+fn bootloader_layout(bootloader: &[u8]) -> Result<(ImageHeader, Range<usize>), Error> {
+    let header: ImageHeader = bootloader
+        .get(..size_of::<ImageHeader>())
+        .map(pod_read_unaligned)
+        .ok_or(Error::InvalidBootloader)?;
+    if header.magic != ESP_MAGIC {
+        return Err(Error::InvalidBootloader);
+    }
+
+    let mut size = size_of::<ImageHeader>();
+    for _ in 0..header.segment_count {
+        let segment: SegmentHeader = bootloader
+            .get(size..)
+            .and_then(|rest| rest.get(..size_of::<SegmentHeader>()))
+            .map(pod_read_unaligned)
+            .ok_or(Error::InvalidBootloader)?;
+        size = size
+            .checked_add(size_of::<SegmentHeader>())
+            .and_then(|size| size.checked_add(usize::try_from(segment.length).ok()?))
+            .ok_or(Error::InvalidBootloader)?;
+    }
+
+    let sha_start = size
+        .checked_add(1)
+        .and_then(|size| size.checked_next_multiple_of(16))
+        .ok_or(Error::InvalidBootloader)?;
+    let sha = sha_start..sha_start.saturating_add(32);
+    if sha.end > bootloader.len() {
+        return Err(Error::InvalidBootloader);
+    }
+
+    Ok((header, sha))
+}
+
+/// Parses a partition table in the binary or the CSV format.
+///
+/// This does what `PartitionTable::try_from` does, which panics on input
+/// shorter than the 2-byte magic number of the binary format.
+fn parse_partition_table(data: Vec<u8>) -> Result<PartitionTable, Error> {
+    const BINARY_MAGIC: [u8; 2] = [0xAA, 0x50];
+
+    if data.starts_with(&BINARY_MAGIC) {
+        Ok(PartitionTable::try_from_bytes(data)?)
+    } else {
+        let csv = String::from_utf8(data).map_err(esp_idf_part::Error::from)?;
+        Ok(PartitionTable::try_from_str(csv)?)
+    }
 }
 
 /// Save a segment to the data buffer.
@@ -1423,6 +1515,163 @@ mod tests {
         }
     }
 
+    /// The offsets of the fields of an ELF32 section header
+    const SH_FLAGS: usize = 8;
+    const SH_ADDR: usize = 12;
+    const SH_SIZE: usize = 20;
+
+    /// Sets a field of the header of the section `name` of the ELF file `elf`
+    fn set_section_header_field(elf: &mut [u8], name: &str, field: usize, value: u32) {
+        let index = File::parse(&*elf)
+            .unwrap()
+            .section_by_name(name)
+            .unwrap()
+            .index()
+            .0;
+        let section_headers = u32::from_le_bytes(elf[0x20..0x24].try_into().unwrap()) as usize;
+        let header = section_headers + index * 40;
+        elf[header + field..][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The image of the ESP32-C6 ELF file `elf`, with the default partition
+    /// table and the bundled bootloader
+    fn esp32c6_image(elf: &[u8]) -> Result<IdfBootloaderFormat<'_>, Error> {
+        let flash_data = FlashData::new(
+            FlashSettings::default(),
+            0,
+            None,
+            Chip::Esp32c6,
+            XtalFrequency::_40Mhz,
+        );
+        IdfBootloaderFormat::new(elf, &flash_data, None, None, None, None)
+    }
+
+    #[test]
+    fn app_descriptor_outside_the_flash_segments_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // A section without flags is not loaded
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_FLAGS, 0);
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
+    }
+
+    #[test]
+    fn app_descriptor_shorter_than_its_size_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // 16 bytes, alone in their segment after `.text`
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_ADDR, 0x4202_0000);
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_SIZE, 0x10);
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
+    }
+
+    #[test]
+    fn mmu_page_size_wider_than_32_bits_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        let (offset, _) = File::parse(&*elf)
+            .unwrap()
+            .section_by_name(".flash.appdesc")
+            .unwrap()
+            .file_range()
+            .unwrap();
+        elf[offset as usize + std::mem::offset_of!(AppDescriptor, mmu_page_size)] = 32;
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
+    }
+
+    #[test]
+    fn overlapping_sections_are_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // `.rodata` starts inside `.flash.appdesc`
+        set_section_header_field(&mut elf, ".rodata", SH_ADDR, 0x4200_0100);
+
+        assert!(matches!(esp32c6_image(&elf), Err(Error::InvalidElf(_))));
+    }
+
+    #[test]
+    fn sections_past_the_end_of_the_address_space_are_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // `.trap` takes 0x650 bytes, `.rwtext` follows it
+        set_section_header_field(&mut elf, ".trap", SH_ADDR, 0xFFFF_FF00);
+        set_section_header_field(&mut elf, ".rwtext", SH_ADDR, 0xFFFF_FFF0);
+
+        assert!(matches!(esp32c6_image(&elf), Err(Error::InvalidElf(_))));
+    }
+
+    #[test]
+    fn truncated_bootloader_is_an_error() {
+        let bootloader = BOOTLOADER_ESP32C6.dio;
+        assert!(bootloader_layout(bootloader).is_ok());
+
+        for len in [
+            0,
+            1,
+            23,
+            24,
+            31,
+            100,
+            bootloader.len() - 33,
+            bootloader.len() - 1,
+        ] {
+            assert!(
+                matches!(
+                    bootloader_layout(&bootloader[..len]),
+                    Err(Error::InvalidBootloader)
+                ),
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn bootloader_segment_past_its_end_is_an_error() {
+        let mut bootloader = BOOTLOADER_ESP32C6.dio.to_vec();
+        // The length of the first segment, after the image header and the
+        // address of the segment
+        bootloader[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert!(matches!(
+            bootloader_layout(&bootloader),
+            Err(Error::InvalidBootloader)
+        ));
+    }
+
+    #[test]
+    fn partition_below_the_size_of_the_partition_table_is_an_error() {
+        // A given bootloader gets the partition table below the first
+        // partition, which leaves no room for it here
+        let given = Some(Path::new(GIVEN_BOOTLOADER));
+        assert!(matches!(
+            partition_table_address("partitions_nvs_at_0x0.csv", given, None),
+            Err(Error::PartitionBelowPartitionTable {
+                partition_offset: 0,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn empty_partition_table_is_an_error() {
+        assert!(partition_table_address("partitions_empty.csv", None, None).is_err());
+    }
+
+    #[test]
+    fn partition_table_with_more_partitions_than_its_binary_form_holds_is_an_error() {
+        assert!(matches!(
+            partition_table_address("partitions_96.csv", None, None),
+            Err(Error::TooManyPartitions { count: 96, max: 95 })
+        ));
+    }
+
     #[test]
     fn test_encode_hex() {
         assert_eq!(encode_hex([0u8]), "00");
@@ -1440,7 +1689,7 @@ mod tests {
             Segment::new(0x1200, &[0u8; 0x100]),
         ];
 
-        let merged = merge_adjacent_segments(segments);
+        let merged = merge_adjacent_segments(segments).unwrap();
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].addr, 0x1000);
         assert_eq!(merged[0].size(), 0x300);
