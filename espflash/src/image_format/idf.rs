@@ -435,7 +435,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         let min_chip_rev = flash_data.min_chip_rev.max(metadata_min_rev);
 
         let partition_table = if let Some(partition_table) = partition_table {
-            PartitionTable::try_from(partition_table)?
+            parse_partition_table(partition_table.to_vec())?
         } else {
             default_partition_table(
                 flash_data.chip,
@@ -1055,6 +1055,21 @@ fn bootloader_layout(bootloader: &[u8]) -> Result<(ImageHeader, Range<usize>), E
     }
 
     Ok((header, sha))
+}
+
+/// Parses a partition table in the binary or the CSV format.
+///
+/// This does what `PartitionTable::try_from` does, which panics on input
+/// shorter than the 2-byte magic number of the binary format.
+fn parse_partition_table(data: Vec<u8>) -> Result<PartitionTable, Error> {
+    const BINARY_MAGIC: [u8; 2] = [0xAA, 0x50];
+
+    if data.starts_with(&BINARY_MAGIC) {
+        Ok(PartitionTable::try_from_bytes(data)?)
+    } else {
+        let csv = String::from_utf8(data).map_err(esp_idf_part::Error::from)?;
+        Ok(PartitionTable::try_from_str(csv)?)
+    }
 }
 
 /// Save a segment to the data buffer.
@@ -1787,6 +1802,11 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn empty_partition_table_is_an_error() {
+        assert!(partition_table_address("partitions_empty.csv", None, None).is_err());
     }
 
     #[test]
