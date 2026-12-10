@@ -554,6 +554,12 @@ pub(crate) enum AppDescriptorError {
         help("Place the app descriptor in a section that is loaded into flash")
     )]
     NotInFlash(u32),
+
+    #[error(
+        "The app descriptor gives an MMU page size of 2^{0} bytes, which does not fit in 32 bits"
+    )]
+    #[diagnostic(code(espflash::invalid_app_descriptor_mmu_page_size))]
+    InvalidMmuPageSize(u8),
 }
 
 /// Connection-related errors.
