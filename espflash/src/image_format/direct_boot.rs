@@ -108,18 +108,34 @@ impl<'a> DirectBootFormat<'a> {
             }
 
             let offset = section.sh_offset(endian);
-            let Some(addr) = elf
+            let Some(phdr) = elf
                 .elf_program_headers()
                 .iter()
                 .filter(|phdr| phdr.p_type(endian) == PT_LOAD)
                 .find(|phdr| {
                     let start = phdr.p_offset(endian);
-                    (start..start + phdr.p_filesz(endian)).contains(&offset)
+                    (start..start.saturating_add(phdr.p_filesz(endian))).contains(&offset)
                 })
-                .map(|phdr| phdr.p_paddr(endian) + (offset - phdr.p_offset(endian)))
             else {
                 continue;
             };
+            if phdr.data(endian, elf_data).is_err() {
+                return Err(Error::InvalidElf(
+                    format!("The program header that loads the section at file offset {offset:#x} ends past the end of the file").into(),
+                ));
+            }
+
+            // The load address is the flash offset of the section. Unlike the
+            // ESP-IDF format (see `load_address`), there is no run address to
+            // fall back to, so a load address past 4 GiB is an error.
+            let addr = phdr
+                .p_paddr(endian)
+                .checked_add(offset - phdr.p_offset(endian))
+                .ok_or_else(|| {
+                    Error::InvalidElf(
+                        format!("The load address of the section at file offset {offset:#x} does not fit in 32 bits").into(),
+                    )
+                })?;
 
             let data = section
                 .data(endian, elf_data)
@@ -289,6 +305,47 @@ mod tests {
         assert!(matches!(
             DirectBootFormat::new(&elf_data, Chip::Esp32c6, None),
             Err(Error::InvalidDirectBootBinary)
+        ));
+    }
+
+    /// The offsets of the fields of an ELF32 program header
+    const P_OFFSET: usize = 4;
+    const P_PADDR: usize = 12;
+    const P_FILESZ: usize = 16;
+
+    /// Sets a field of the program header `index` of the ELF file `elf`
+    fn set_program_header_field(elf: &mut [u8], index: usize, field: usize, value: u32) {
+        let program_headers = u32::from_le_bytes(elf[0x1C..0x20].try_into().unwrap()) as usize;
+        let header = program_headers + index * 32;
+        elf[header + field..][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn test_load_address_past_the_end_of_the_address_space_is_an_error() {
+        let mut elf_data = std::fs::read("tests/data/esp_hal_direct_boot_c6.elf").unwrap();
+        // The first program header loads the first section, at file offset
+        // 0x1000. Make it start at file offset 0, 0x1000 bytes before the
+        // section, and load 0x800 bytes before the end of the address space.
+        set_program_header_field(&mut elf_data, 0, P_OFFSET, 0);
+        set_program_header_field(&mut elf_data, 0, P_FILESZ, 0x109C);
+        set_program_header_field(&mut elf_data, 0, P_PADDR, 0xFFFF_F800);
+
+        assert!(matches!(
+            DirectBootFormat::new(&elf_data, Chip::Esp32c6, None),
+            Err(Error::InvalidElf(_))
+        ));
+    }
+
+    #[test]
+    fn test_file_size_past_the_end_of_the_file_is_an_error() {
+        let mut elf_data = std::fs::read("tests/data/esp_hal_direct_boot_c6.elf").unwrap();
+        // The file range of the first program header then also passes the
+        // end of the address space
+        set_program_header_field(&mut elf_data, 0, P_FILESZ, u32::MAX);
+
+        assert!(matches!(
+            DirectBootFormat::new(&elf_data, Chip::Esp32c6, None),
+            Err(Error::InvalidElf(_))
         ));
     }
 }
