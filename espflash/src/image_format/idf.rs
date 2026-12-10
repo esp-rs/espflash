@@ -340,6 +340,8 @@ impl<'a> IdfBootloaderFormat<'a> {
     /// `partition_table_path` names a partition table in the CSV or binary
     /// format, and `bootloader_path` a second-stage bootloader image. Without
     /// them, the default partition table and the bundled bootloader are used.
+    /// A path that does not exist or cannot be read gives
+    /// [`Error::FileOpenError`].
     pub fn new(
         elf_data: &'a [u8],
         flash_data: &FlashData,
@@ -395,12 +397,11 @@ impl<'a> IdfBootloaderFormat<'a> {
         target_app_partition: Option<&str>,
         chip_revision: Option<u16>,
     ) -> Result<Self, Error> {
-        let partition_table = partition_table_path
-            .map(|path| {
-                fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))
-            })
-            .transpose()?;
-        let bootloader = bootloader_path.map(fs::read).transpose()?;
+        let read = |path: &Path| {
+            fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))
+        };
+        let partition_table = partition_table_path.map(read).transpose()?;
+        let bootloader = bootloader_path.map(read).transpose()?;
 
         Self::from_bytes_with_chip_revision(
             elf_data,
@@ -1402,6 +1403,33 @@ mod tests {
             .unwrap();
 
             assert_eq!(flashed(from_bytes), flashed(from_paths));
+        }
+    }
+
+    #[test]
+    fn missing_files_are_file_open_errors() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::default(),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let missing = Path::new("tests/data/missing");
+
+        for (partition_table, bootloader) in [(Some(missing), None), (None, Some(missing))] {
+            assert!(matches!(
+                IdfBootloaderFormat::new(
+                    &elf,
+                    &flash_data,
+                    partition_table,
+                    bootloader,
+                    None,
+                    None
+                ),
+                Err(Error::FileOpenError(..))
+            ));
         }
     }
 
