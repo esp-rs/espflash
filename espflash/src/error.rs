@@ -389,6 +389,16 @@ pub enum Error {
         table_end: u32,
     },
 
+    /// The partition table has more partitions than its binary form holds
+    #[error("The partition table has {count} partitions, but its binary form holds at most {max}")]
+    #[diagnostic(code(espflash::partition_table::too_many_partitions))]
+    TooManyPartitions {
+        /// Number of partitions in the partition table
+        count: usize,
+        /// Largest number of partitions that the binary form holds
+        max: usize,
+    },
+
     /// App descriptor not present in the binary
     #[error("{0}")]
     #[diagnostic(code(espflash::app_desc::app_descriptor_not_present))]

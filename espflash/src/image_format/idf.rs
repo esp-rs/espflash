@@ -51,6 +51,10 @@ const BUNDLED_PARTITION_TABLE_OFFSET: u32 = 0x8000;
 /// The flash space of the partition table, from its offset
 const PARTITION_TABLE_SIZE: u32 = 0x1000;
 
+/// The most partitions that the binary partition table holds. It takes at
+/// most 0xC00 bytes, 32 for each partition and 32 for its MD5 digest.
+const MAX_PARTITIONS: usize = 0xC00 / 32 - 1;
+
 /// The bundled bootloaders for one chip and crystal frequency.
 #[derive(Clone, Copy)]
 pub(crate) struct Bootloaders {
@@ -385,6 +389,14 @@ impl<'a> IdfBootloaderFormat<'a> {
                 flash_data.flash_settings.size.map(|v| v.size()),
             )
         };
+
+        let count = partition_table.partitions().len();
+        if count > MAX_PARTITIONS {
+            return Err(Error::TooManyPartitions {
+                count,
+                max: MAX_PARTITIONS,
+            });
+        }
 
         let flash_size = flash_data.flash_settings.size.unwrap_or_default();
         if partition_table
@@ -780,6 +792,7 @@ impl<'a> IdfBootloaderFormat<'a> {
 
         let partition_table_segment = Segment {
             addr: self.partition_table_offset,
+            // Cannot fail: the constructor refuses more than `MAX_PARTITIONS`
             data: Cow::Owned(self.partition_table.to_bin().unwrap()),
         };
 
@@ -1649,6 +1662,14 @@ mod tests {
     #[test]
     fn empty_partition_table_is_an_error() {
         assert!(partition_table_address("partitions_empty.csv", None, None).is_err());
+    }
+
+    #[test]
+    fn partition_table_with_more_partitions_than_its_binary_form_holds_is_an_error() {
+        assert!(matches!(
+            partition_table_address("partitions_96.csv", None, None),
+            Err(Error::TooManyPartitions { count: 96, max: 95 })
+        ));
     }
 
     #[test]
