@@ -555,7 +555,12 @@ impl<'a> IdfBootloaderFormat<'a> {
 
             if app_descriptor.mmu_page_size != 0 {
                 // Read page size from the app descriptor
-                Some(1 << app_descriptor.mmu_page_size)
+                let page_size = 1u32
+                    .checked_shl(app_descriptor.mmu_page_size.into())
+                    .ok_or(AppDescriptorError::InvalidMmuPageSize(
+                        app_descriptor.mmu_page_size,
+                    ))?;
+                Some(page_size)
             } else {
                 // Infer from the app descriptor alignment
 
@@ -1475,6 +1480,23 @@ mod tests {
         // 16 bytes, alone in their segment after `.text`
         set_section_header_field(&mut elf, ".flash.appdesc", SH_ADDR, 0x4202_0000);
         set_section_header_field(&mut elf, ".flash.appdesc", SH_SIZE, 0x10);
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
+    }
+
+    #[test]
+    fn mmu_page_size_wider_than_32_bits_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        let (offset, _) = File::parse(&*elf)
+            .unwrap()
+            .section_by_name(".flash.appdesc")
+            .unwrap()
+            .file_range()
+            .unwrap();
+        elf[offset as usize + std::mem::offset_of!(AppDescriptor, mmu_page_size)] = 32;
 
         assert!(matches!(
             esp32c6_image(&elf),
