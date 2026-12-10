@@ -336,6 +336,12 @@ pub struct IdfBootloaderFormat<'a> {
 
 impl<'a> IdfBootloaderFormat<'a> {
     /// Create a new [`IdfBootloaderFormat`].
+    ///
+    /// `partition_table_path` names a partition table in the CSV or binary
+    /// format, and `bootloader_path` a second-stage bootloader image. Without
+    /// them, the default partition table and the bundled bootloader are used.
+    /// A path that does not exist or cannot be read gives
+    /// [`Error::FileOpenError`].
     pub fn new(
         elf_data: &'a [u8],
         flash_data: &FlashData,
@@ -355,11 +361,64 @@ impl<'a> IdfBootloaderFormat<'a> {
         )
     }
 
+    /// Create a new [`IdfBootloaderFormat`] from a partition table and a
+    /// bootloader in memory.
+    ///
+    /// This is [`IdfBootloaderFormat::new`] with the contents of the files
+    /// instead of their paths, for callers without a file system, e.g. in
+    /// WebAssembly. `partition_table` is a partition table in the CSV or binary
+    /// format, and `bootloader` a second-stage bootloader image. Without them,
+    /// the default partition table and the bundled bootloader are used.
+    pub fn from_bytes(
+        elf_data: &'a [u8],
+        flash_data: &FlashData,
+        partition_table: Option<&[u8]>,
+        bootloader: Option<&[u8]>,
+        partition_table_offset: Option<u32>,
+        target_app_partition: Option<&str>,
+    ) -> Result<Self, Error> {
+        Self::from_bytes_with_chip_revision(
+            elf_data,
+            flash_data,
+            partition_table,
+            bootloader,
+            partition_table_offset,
+            target_app_partition,
+            None,
+        )
+    }
+
     pub(crate) fn new_with_chip_revision(
         elf_data: &'a [u8],
         flash_data: &FlashData,
         partition_table_path: Option<&Path>,
         bootloader_path: Option<&Path>,
+        partition_table_offset: Option<u32>,
+        target_app_partition: Option<&str>,
+        chip_revision: Option<u16>,
+    ) -> Result<Self, Error> {
+        let read = |path: &Path| {
+            fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))
+        };
+        let partition_table = partition_table_path.map(read).transpose()?;
+        let bootloader = bootloader_path.map(read).transpose()?;
+
+        Self::from_bytes_with_chip_revision(
+            elf_data,
+            flash_data,
+            partition_table.as_deref(),
+            bootloader.as_deref(),
+            partition_table_offset,
+            target_app_partition,
+            chip_revision,
+        )
+    }
+
+    fn from_bytes_with_chip_revision(
+        elf_data: &'a [u8],
+        flash_data: &FlashData,
+        partition_table: Option<&[u8]>,
+        bootloader: Option<&[u8]>,
         partition_table_offset: Option<u32>,
         target_app_partition: Option<&str>,
         chip_revision: Option<u16>,
@@ -374,10 +433,8 @@ impl<'a> IdfBootloaderFormat<'a> {
             .unwrap_or(0);
         let min_chip_rev = flash_data.min_chip_rev.max(metadata_min_rev);
 
-        let partition_table = if let Some(partition_table_path) = partition_table_path {
-            let data = fs::read(partition_table_path)
-                .map_err(|e| Error::FileOpenError(partition_table_path.display().to_string(), e))?;
-            PartitionTable::try_from(data)?
+        let partition_table = if let Some(partition_table) = partition_table {
+            PartitionTable::try_from(partition_table)?
         } else {
             default_partition_table(
                 flash_data.chip,
@@ -395,9 +452,9 @@ impl<'a> IdfBootloaderFormat<'a> {
         }
 
         let mut bootloader_warnings = Vec::new();
-        let mut bootloader = if let Some(bootloader_path) = bootloader_path {
-            let bootloader = fs::read(bootloader_path)?;
-            Cow::Owned(bootloader)
+        let bundled_bootloader = bootloader.is_none();
+        let mut bootloader = if let Some(bootloader) = bootloader {
+            Cow::Owned(bootloader.to_vec())
         } else {
             let bootloaders = default_bootloaders(
                 flash_data.chip,
@@ -714,7 +771,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         // that the partition offset is (first partition offset) - 0x1000,
         // since this is the most common case.
         let partition_table_offset = partition_table_offset.unwrap_or_else(|| {
-            if bootloader_path.is_none() {
+            if bundled_bootloader {
                 return BUNDLED_PARTITION_TABLE_OFFSET;
             }
             let partitions = partition_table.partitions();
@@ -725,7 +782,7 @@ impl<'a> IdfBootloaderFormat<'a> {
             first_partition.offset() - PARTITION_TABLE_SIZE
         });
 
-        if bundled_bootloader_misses_partition_table(bootloader_path, partition_table_offset) {
+        if bundled_bootloader_misses_partition_table(bundled_bootloader, partition_table_offset) {
             bootloader_warnings.push(format!(
                 "The bundled bootloader reads the partition table at {BUNDLED_PARTITION_TABLE_OFFSET:#x}, not at {partition_table_offset:#x}. Use `--bootloader` with an ESP-IDF bootloader built for this partition table offset."
             ));
@@ -821,8 +878,8 @@ impl<'a> IdfBootloaderFormat<'a> {
 }
 
 /// Whether the bundled bootloader does not find a partition table at `offset`
-fn bundled_bootloader_misses_partition_table(bootloader_path: Option<&Path>, offset: u32) -> bool {
-    bootloader_path.is_none() && offset != BUNDLED_PARTITION_TABLE_OFFSET
+fn bundled_bootloader_misses_partition_table(bundled_bootloader: bool, offset: u32) -> bool {
+    bundled_bootloader && offset != BUNDLED_PARTITION_TABLE_OFFSET
 }
 
 /// Generates a default partition table.
@@ -1291,10 +1348,111 @@ mod tests {
 
     #[test]
     fn bundled_bootloader_misses_a_partition_table_at_another_offset() {
-        let given = Some(Path::new(GIVEN_BOOTLOADER));
-        assert!(bundled_bootloader_misses_partition_table(None, 0xA000));
-        assert!(!bundled_bootloader_misses_partition_table(None, 0x8000));
-        assert!(!bundled_bootloader_misses_partition_table(given, 0xA000));
+        assert!(bundled_bootloader_misses_partition_table(true, 0xA000));
+        assert!(!bundled_bootloader_misses_partition_table(true, 0x8000));
+        assert!(!bundled_bootloader_misses_partition_table(false, 0xA000));
+    }
+
+    /// The address and contents of each segment that is flashed
+    fn flashed(image: IdfBootloaderFormat<'_>) -> Vec<(u32, Vec<u8>)> {
+        image
+            .flash_segments()
+            .map(|s| (s.addr, s.data.into_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn from_bytes_builds_the_image_that_new_builds_from_the_files() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let partition_table = Path::new("tests/data/partitions_app_at_0x40000.csv");
+        let bootloader = Path::new(GIVEN_BOOTLOADER);
+
+        for (partition_table, bootloader) in [
+            (None, None),
+            (Some(partition_table), None),
+            (None, Some(bootloader)),
+            (Some(partition_table), Some(bootloader)),
+        ] {
+            let from_paths = IdfBootloaderFormat::new(
+                &elf,
+                &flash_data,
+                partition_table,
+                bootloader,
+                None,
+                None,
+            )
+            .unwrap();
+
+            let partition_table = partition_table.map(|path| std::fs::read(path).unwrap());
+            let bootloader = bootloader.map(|path| std::fs::read(path).unwrap());
+            let from_bytes = IdfBootloaderFormat::from_bytes(
+                &elf,
+                &flash_data,
+                partition_table.as_deref(),
+                bootloader.as_deref(),
+                None,
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(flashed(from_bytes), flashed(from_paths));
+        }
+    }
+
+    #[test]
+    fn missing_files_are_file_open_errors() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::default(),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let missing = Path::new("tests/data/missing");
+
+        for (partition_table, bootloader) in [(Some(missing), None), (None, Some(missing))] {
+            assert!(matches!(
+                IdfBootloaderFormat::new(
+                    &elf,
+                    &flash_data,
+                    partition_table,
+                    bootloader,
+                    None,
+                    None
+                ),
+                Err(Error::FileOpenError(..))
+            ));
+        }
+    }
+
+    #[test]
+    fn from_bytes_takes_a_binary_partition_table() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let csv = std::fs::read_to_string("tests/data/partitions.csv").unwrap();
+        let partition_table = PartitionTable::try_from_str(csv).unwrap();
+        let binary = partition_table.to_bin().unwrap();
+
+        let image =
+            IdfBootloaderFormat::from_bytes(&elf, &flash_data, Some(&binary), None, None, None)
+                .unwrap();
+
+        assert_eq!(image.partition_table(), partition_table);
+        assert_eq!(flashed(image)[1], (BUNDLED_PARTITION_TABLE_OFFSET, binary));
     }
 
     thread_local! {
