@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `IdfBootloaderFormat::new` and `DirectBootFormat::new` return an error instead of panicking on a truncated bootloader, an empty or oversized partition table, overlapping or out-of-range sections, or a bad app descriptor (#1161)
 - Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
 - An explicitly given `--port` that is a character device but not among the enumerated serial ports, e.g. an on-chip UART of an embedded Linux board, is used instead of failing with "serial port not found" (#1122)
 - `list-ports` prints USB IDs as `VID:PID` instead of `PID:VID` (#1112)
