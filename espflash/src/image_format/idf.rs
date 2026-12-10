@@ -8,10 +8,11 @@ use std::{
     io::Write,
     iter::once,
     mem::size_of,
+    ops::Range,
     path::Path,
 };
 
-use bytemuck::{Pod, Zeroable, bytes_of, from_bytes, pod_read_unaligned};
+use bytemuck::{Pod, Zeroable, bytes_of, pod_read_unaligned};
 use esp_idf_part::{AppType, DataType, Flags, Partition, PartitionTable, SubType, Type};
 use log::warn;
 use miette::{IntoDiagnostic, Result};
@@ -419,21 +420,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         };
 
         // fetch the generated header from the bootloader
-        let mut calc_bootloader_size = 0;
-        let bootloader_header_size = size_of::<ImageHeader>();
-        calc_bootloader_size += bootloader_header_size;
-        let mut header: ImageHeader = *from_bytes(&bootloader[0..bootloader_header_size]);
-        if header.magic != ESP_MAGIC {
-            return Err(Error::InvalidBootloader);
-        }
-
-        for _ in 0..header.segment_count {
-            let segment: SegmentHeader = *from_bytes(
-                &bootloader
-                    [calc_bootloader_size..calc_bootloader_size + size_of::<SegmentHeader>()],
-            );
-            calc_bootloader_size += segment.length as usize + size_of::<SegmentHeader>();
-        }
+        let (mut header, bootloader_sha) = bootloader_layout(&bootloader)?;
 
         // update the header if a user has specified any custom arguments
         if let Some(mode) = flash_data.flash_settings.mode {
@@ -461,25 +448,16 @@ impl<'a> IdfBootloaderFormat<'a> {
         );
 
         // The header was modified so we need to recalculate the hash of the
-        // bootloader. The hash is at the end of the bootloader segments and
-        // 1-byte checksum at the end of a 16-byte padded boundary.
-        //
-        // Source: Point 3 of <https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32c3/api-reference/system/app_image_format.html>
-        calc_bootloader_size += 1; // add checksum size
-        calc_bootloader_size = calc_bootloader_size + ((16 - (calc_bootloader_size % 16)) % 16);
-        let bootloader_sha_start = calc_bootloader_size;
-        calc_bootloader_size += 32; // add sha256 size
-        let bootloader_sha_end = calc_bootloader_size;
-
+        // bootloader.
         let mut hasher = Sha256::new();
-        hasher.update(&bootloader[..bootloader_sha_start]);
+        hasher.update(&bootloader[..bootloader_sha.start]);
         let hash = hasher.finalize();
         log::debug!(
             "Updating bootloader SHA256 from {} to {}",
-            encode_hex(&bootloader[bootloader_sha_start..bootloader_sha_end]),
+            encode_hex(&bootloader[bootloader_sha.clone()]),
             encode_hex(hash)
         );
-        bootloader.to_mut()[bootloader_sha_start..bootloader_sha_end].copy_from_slice(&hash);
+        bootloader.to_mut()[bootloader_sha].copy_from_slice(&hash);
 
         // write the header of the app
         // use the same settings as the bootloader
@@ -970,6 +948,47 @@ fn pad_align_segments(mut segments: Vec<Segment<'_>>) -> Result<Vec<Segment<'_>>
         segment_end(segment)?;
     }
     Ok(segments)
+}
+
+/// Returns the header of the bootloader image `bootloader` and the range of
+/// its SHA-256 digest.
+///
+/// The digest follows the segments and the 1-byte checksum, which is padded
+/// to a 16-byte boundary.
+///
+/// Source: Point 3 of <https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32c3/api-reference/system/app_image_format.html>
+fn bootloader_layout(bootloader: &[u8]) -> Result<(ImageHeader, Range<usize>), Error> {
+    let header: ImageHeader = bootloader
+        .get(..size_of::<ImageHeader>())
+        .map(pod_read_unaligned)
+        .ok_or(Error::InvalidBootloader)?;
+    if header.magic != ESP_MAGIC {
+        return Err(Error::InvalidBootloader);
+    }
+
+    let mut size = size_of::<ImageHeader>();
+    for _ in 0..header.segment_count {
+        let segment: SegmentHeader = bootloader
+            .get(size..)
+            .and_then(|rest| rest.get(..size_of::<SegmentHeader>()))
+            .map(pod_read_unaligned)
+            .ok_or(Error::InvalidBootloader)?;
+        size = size
+            .checked_add(size_of::<SegmentHeader>())
+            .and_then(|size| size.checked_add(usize::try_from(segment.length).ok()?))
+            .ok_or(Error::InvalidBootloader)?;
+    }
+
+    let sha_start = size
+        .checked_add(1)
+        .and_then(|size| size.checked_next_multiple_of(16))
+        .ok_or(Error::InvalidBootloader)?;
+    let sha = sha_start..sha_start.saturating_add(32);
+    if sha.end > bootloader.len() {
+        return Err(Error::InvalidBootloader);
+    }
+
+    Ok((header, sha))
 }
 
 /// Save a segment to the data buffer.
@@ -1549,6 +1568,44 @@ mod tests {
         set_section_header_field(&mut elf, ".rwtext", SH_ADDR, 0xFFFF_FFF0);
 
         assert!(matches!(esp32c6_image(&elf), Err(Error::InvalidElf(_))));
+    }
+
+    #[test]
+    fn truncated_bootloader_is_an_error() {
+        let bootloader = BOOTLOADER_ESP32C6.dio;
+        assert!(bootloader_layout(bootloader).is_ok());
+
+        for len in [
+            0,
+            1,
+            23,
+            24,
+            31,
+            100,
+            bootloader.len() - 33,
+            bootloader.len() - 1,
+        ] {
+            assert!(
+                matches!(
+                    bootloader_layout(&bootloader[..len]),
+                    Err(Error::InvalidBootloader)
+                ),
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn bootloader_segment_past_its_end_is_an_error() {
+        let mut bootloader = BOOTLOADER_ESP32C6.dio.to_vec();
+        // The length of the first segment, after the image header and the
+        // address of the segment
+        bootloader[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert!(matches!(
+            bootloader_layout(&bootloader),
+            Err(Error::InvalidBootloader)
+        ));
     }
 
     #[test]
