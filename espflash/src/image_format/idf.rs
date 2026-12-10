@@ -699,17 +699,26 @@ impl<'a> IdfBootloaderFormat<'a> {
         // the bundled bootloader. For another bootloader, we need to assume
         // that the partition offset is (first partition offset) - 0x1000,
         // since this is the most common case.
-        let partition_table_offset = partition_table_offset.unwrap_or_else(|| {
-            if bootloader_path.is_none() {
-                return BUNDLED_PARTITION_TABLE_OFFSET;
+        let partition_table_offset = match partition_table_offset {
+            Some(offset) => offset,
+            None if bootloader_path.is_none() => BUNDLED_PARTITION_TABLE_OFFSET,
+            None => {
+                let partitions = partition_table.partitions();
+                // Not empty: the table has the app partition found above
+                let first_partition = partitions
+                    .iter()
+                    .min_by(|a, b| a.offset().cmp(&b.offset()))
+                    .unwrap();
+                first_partition
+                    .offset()
+                    .checked_sub(PARTITION_TABLE_SIZE)
+                    .ok_or_else(|| Error::PartitionBelowPartitionTable {
+                        name: first_partition.name(),
+                        partition_offset: first_partition.offset(),
+                        table_end: PARTITION_TABLE_SIZE,
+                    })?
             }
-            let partitions = partition_table.partitions();
-            let first_partition = partitions
-                .iter()
-                .min_by(|a, b| a.offset().cmp(&b.offset()))
-                .unwrap();
-            first_partition.offset() - PARTITION_TABLE_SIZE
-        });
+        };
 
         if bundled_bootloader_misses_partition_table(bootloader_path, partition_table_offset) {
             bootloader_warnings.push(format!(
@@ -1605,6 +1614,20 @@ mod tests {
         assert!(matches!(
             bootloader_layout(&bootloader),
             Err(Error::InvalidBootloader)
+        ));
+    }
+
+    #[test]
+    fn partition_below_the_size_of_the_partition_table_is_an_error() {
+        // A given bootloader gets the partition table below the first
+        // partition, which leaves no room for it here
+        let given = Some(Path::new(GIVEN_BOOTLOADER));
+        assert!(matches!(
+            partition_table_address("partitions_nvs_at_0x0.csv", given, None),
+            Err(Error::PartitionBelowPartitionTable {
+                partition_offset: 0,
+                ..
+            })
         ));
     }
 
