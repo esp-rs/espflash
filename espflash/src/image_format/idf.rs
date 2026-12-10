@@ -364,6 +364,33 @@ impl<'a> IdfBootloaderFormat<'a> {
         target_app_partition: Option<&str>,
         chip_revision: Option<u16>,
     ) -> Result<Self, Error> {
+        let partition_table = partition_table_path
+            .map(|path| {
+                fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))
+            })
+            .transpose()?;
+        let bootloader = bootloader_path.map(fs::read).transpose()?;
+
+        Self::from_bytes_with_chip_revision(
+            elf_data,
+            flash_data,
+            partition_table.as_deref(),
+            bootloader.as_deref(),
+            partition_table_offset,
+            target_app_partition,
+            chip_revision,
+        )
+    }
+
+    fn from_bytes_with_chip_revision(
+        elf_data: &'a [u8],
+        flash_data: &FlashData,
+        partition_table: Option<&[u8]>,
+        bootloader: Option<&[u8]>,
+        partition_table_offset: Option<u32>,
+        target_app_partition: Option<&str>,
+        chip_revision: Option<u16>,
+    ) -> Result<Self, Error> {
         let elf = ElfFile::parse(elf_data)?;
 
         // Use the minimum chip revision declared in the ELF metadata as a
@@ -374,10 +401,8 @@ impl<'a> IdfBootloaderFormat<'a> {
             .unwrap_or(0);
         let min_chip_rev = flash_data.min_chip_rev.max(metadata_min_rev);
 
-        let partition_table = if let Some(partition_table_path) = partition_table_path {
-            let data = fs::read(partition_table_path)
-                .map_err(|e| Error::FileOpenError(partition_table_path.display().to_string(), e))?;
-            PartitionTable::try_from(data)?
+        let partition_table = if let Some(partition_table) = partition_table {
+            PartitionTable::try_from(partition_table)?
         } else {
             default_partition_table(
                 flash_data.chip,
@@ -395,9 +420,9 @@ impl<'a> IdfBootloaderFormat<'a> {
         }
 
         let mut bootloader_warnings = Vec::new();
-        let mut bootloader = if let Some(bootloader_path) = bootloader_path {
-            let bootloader = fs::read(bootloader_path)?;
-            Cow::Owned(bootloader)
+        let bundled_bootloader = bootloader.is_none();
+        let mut bootloader = if let Some(bootloader) = bootloader {
+            Cow::Owned(bootloader.to_vec())
         } else {
             let bootloaders = default_bootloaders(
                 flash_data.chip,
@@ -714,7 +739,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         // that the partition offset is (first partition offset) - 0x1000,
         // since this is the most common case.
         let partition_table_offset = partition_table_offset.unwrap_or_else(|| {
-            if bootloader_path.is_none() {
+            if bundled_bootloader {
                 return BUNDLED_PARTITION_TABLE_OFFSET;
             }
             let partitions = partition_table.partitions();
@@ -725,7 +750,7 @@ impl<'a> IdfBootloaderFormat<'a> {
             first_partition.offset() - PARTITION_TABLE_SIZE
         });
 
-        if bundled_bootloader_misses_partition_table(bootloader_path, partition_table_offset) {
+        if bundled_bootloader_misses_partition_table(bundled_bootloader, partition_table_offset) {
             bootloader_warnings.push(format!(
                 "The bundled bootloader reads the partition table at {BUNDLED_PARTITION_TABLE_OFFSET:#x}, not at {partition_table_offset:#x}. Use `--bootloader` with an ESP-IDF bootloader built for this partition table offset."
             ));
@@ -821,8 +846,8 @@ impl<'a> IdfBootloaderFormat<'a> {
 }
 
 /// Whether the bundled bootloader does not find a partition table at `offset`
-fn bundled_bootloader_misses_partition_table(bootloader_path: Option<&Path>, offset: u32) -> bool {
-    bootloader_path.is_none() && offset != BUNDLED_PARTITION_TABLE_OFFSET
+fn bundled_bootloader_misses_partition_table(bundled_bootloader: bool, offset: u32) -> bool {
+    bundled_bootloader && offset != BUNDLED_PARTITION_TABLE_OFFSET
 }
 
 /// Generates a default partition table.
@@ -1291,10 +1316,9 @@ mod tests {
 
     #[test]
     fn bundled_bootloader_misses_a_partition_table_at_another_offset() {
-        let given = Some(Path::new(GIVEN_BOOTLOADER));
-        assert!(bundled_bootloader_misses_partition_table(None, 0xA000));
-        assert!(!bundled_bootloader_misses_partition_table(None, 0x8000));
-        assert!(!bundled_bootloader_misses_partition_table(given, 0xA000));
+        assert!(bundled_bootloader_misses_partition_table(true, 0xA000));
+        assert!(!bundled_bootloader_misses_partition_table(true, 0x8000));
+        assert!(!bundled_bootloader_misses_partition_table(false, 0xA000));
     }
 
     thread_local! {
