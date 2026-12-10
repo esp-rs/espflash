@@ -547,6 +547,13 @@ pub(crate) enum AppDescriptorError {
         help("Try specifying the MMU page size manually.")
     )]
     IncorrectDescriptorAlignment,
+
+    #[error("The flash segments do not hold the whole app descriptor at {0:#x}")]
+    #[diagnostic(
+        code(espflash::app_descriptor_not_in_flash),
+        help("Place the app descriptor in a section that is loaded into flash")
+    )]
+    NotInFlash(u32),
 }
 
 /// Connection-related errors.

@@ -511,11 +511,14 @@ impl<'a> IdfBootloaderFormat<'a> {
         // okay to reorder them now.
         let app_desc_addr = if let Some(appdesc) = elf.section_by_name(".flash.appdesc") {
             let address = appdesc.address() as u32;
-            let Some(segment_position) = flash_segments
-                .iter_mut()
-                .position(|s| s.addr <= address && s.addr + s.size() > address)
+            let holds_app_descriptor = |s: &Segment<'_>| {
+                s.addr <= address
+                    && u64::from(address - s.addr) + size_of::<AppDescriptor>() as u64
+                        <= u64::from(s.size())
+            };
+            let Some(segment_position) = flash_segments.iter().position(holds_app_descriptor)
             else {
-                unreachable!("appdesc segment not found");
+                return Err(AppDescriptorError::NotInFlash(address).into());
             };
 
             // We need to place the segment to the first position
@@ -1421,6 +1424,62 @@ mod tests {
             assert_eq!(bundled.dio, file("-bootloader.bin"), "{name}");
             assert_eq!(bundled.qio, file("-qio-bootloader.bin"), "{name}");
         }
+    }
+
+    /// The offsets of the fields of an ELF32 section header
+    const SH_FLAGS: usize = 8;
+    const SH_ADDR: usize = 12;
+    const SH_SIZE: usize = 20;
+
+    /// Sets a field of the header of the section `name` of the ELF file `elf`
+    fn set_section_header_field(elf: &mut [u8], name: &str, field: usize, value: u32) {
+        let index = File::parse(&*elf)
+            .unwrap()
+            .section_by_name(name)
+            .unwrap()
+            .index()
+            .0;
+        let section_headers = u32::from_le_bytes(elf[0x20..0x24].try_into().unwrap()) as usize;
+        let header = section_headers + index * 40;
+        elf[header + field..][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The image of the ESP32-C6 ELF file `elf`, with the default partition
+    /// table and the bundled bootloader
+    fn esp32c6_image(elf: &[u8]) -> Result<IdfBootloaderFormat<'_>, Error> {
+        let flash_data = FlashData::new(
+            FlashSettings::default(),
+            0,
+            None,
+            Chip::Esp32c6,
+            XtalFrequency::_40Mhz,
+        );
+        IdfBootloaderFormat::new(elf, &flash_data, None, None, None, None)
+    }
+
+    #[test]
+    fn app_descriptor_outside_the_flash_segments_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // A section without flags is not loaded
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_FLAGS, 0);
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
+    }
+
+    #[test]
+    fn app_descriptor_shorter_than_its_size_is_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // 16 bytes, alone in their segment after `.text`
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_ADDR, 0x4202_0000);
+        set_section_header_field(&mut elf, ".flash.appdesc", SH_SIZE, 0x10);
+
+        assert!(matches!(
+            esp32c6_image(&elf),
+            Err(Error::InvalidAppDescriptor(_))
+        ));
     }
 
     #[test]
