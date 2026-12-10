@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image format is detected from the ELF metadata of `esp-hal` applications when no format is given (#1114)
 - Add ESP32-H21 support (#1121)
 - The monitor warns when a device connected over USB-Serial-JTAG boots into download mode, and explains that resets over USB-Serial-JTAG cannot leave it if the boot pin was low at the last power-on or EN reset (#1132)
+- `IdfBootloaderFormat::from_bytes` takes the partition table and the bootloader as bytes instead of paths, for callers without a file system, e.g. in WebAssembly
 
 ### Changed
 
