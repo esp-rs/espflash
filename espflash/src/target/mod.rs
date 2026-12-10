@@ -384,6 +384,7 @@ impl Chip {
             Chip::Esp32c6 | Chip::Esp32h2 | Chip::Esp32h21 | Chip::Esp32h4 => {
                 Some(&[8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024])
             }
+            Chip::Esp32s31 => Some(&[32 * 1024, 64 * 1024]),
             // TODO: Verify this is correct for Esp32c5
             _ => None,
         }
