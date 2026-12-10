@@ -498,10 +498,10 @@ impl<'a> IdfBootloaderFormat<'a> {
         // possibility of them overlapping, and then do the padding.
         let mut flash_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
             rom_segments(flash_data.chip, &elf).collect(),
-        ));
+        )?)?;
         let mut ram_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
             ram_segments(flash_data.chip, &elf).collect(),
-        ));
+        )?)?;
 
         let mut checksum = ESP_CHECKSUM_MAGIC;
         let mut segment_count = 0;
@@ -909,14 +909,37 @@ fn segment_padding(offset: usize, segment: &Segment<'_>, align_to: u32) -> u32 {
     }
 }
 
+/// Returns the address after the end of `segment`.
+fn segment_end(segment: &Segment<'_>) -> Result<u32, Error> {
+    segment.addr.checked_add(segment.size()).ok_or_else(|| {
+        Error::InvalidElf(
+            format!(
+                "The segment at {:#010x} ends past the end of the address space",
+                segment.addr
+            )
+            .into(),
+        )
+    })
+}
+
 /// Merge adjacent segments into one.
-fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
+fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Result<Vec<Segment<'_>>, Error> {
     segments.sort();
 
     let mut merged: Vec<Segment<'_>> = Vec::with_capacity(segments.len());
     for segment in segments {
         if let Some(last) = merged.last_mut() {
-            let last_end = last.addr + last.size();
+            let last_end = segment_end(last)?;
+            if last_end > segment.addr {
+                return Err(Error::InvalidElf(
+                    format!(
+                        "The segment at {:#010x} overlaps the segment at {:#010x}",
+                        segment.addr, last.addr
+                    )
+                    .into(),
+                ));
+            }
+
             if last_end == segment.addr {
                 *last += segment.data();
                 continue;
@@ -926,7 +949,7 @@ fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
             // they would either be contiguous, or overlap, if the
             // first segment was 4-byte aligned.
             let max_padding = (4 - last_end % 4) % 4;
-            if last_end + max_padding >= segment.addr {
+            if last_end.saturating_add(max_padding) >= segment.addr {
                 *last += &[0u8; 4][..(segment.addr - last_end) as usize];
                 *last += segment.data();
                 continue;
@@ -936,12 +959,17 @@ fn merge_adjacent_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
         merged.push(segment)
     }
 
-    merged
+    Ok(merged)
 }
 
-fn pad_align_segments(mut segments: Vec<Segment<'_>>) -> Vec<Segment<'_>> {
-    segments.iter_mut().for_each(|segment| segment.pad_align(4));
-    segments
+/// Pads each segment to 4 bytes, and checks that it still ends within the
+/// address space.
+fn pad_align_segments(mut segments: Vec<Segment<'_>>) -> Result<Vec<Segment<'_>>, Error> {
+    for segment in &mut segments {
+        segment.pad_align(4);
+        segment_end(segment)?;
+    }
+    Ok(segments)
 }
 
 /// Save a segment to the data buffer.
@@ -1505,6 +1533,25 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_sections_are_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // `.rodata` starts inside `.flash.appdesc`
+        set_section_header_field(&mut elf, ".rodata", SH_ADDR, 0x4200_0100);
+
+        assert!(matches!(esp32c6_image(&elf), Err(Error::InvalidElf(_))));
+    }
+
+    #[test]
+    fn sections_past_the_end_of_the_address_space_are_an_error() {
+        let mut elf = std::fs::read("tests/data/esp32c6").unwrap();
+        // `.trap` takes 0x650 bytes, `.rwtext` follows it
+        set_section_header_field(&mut elf, ".trap", SH_ADDR, 0xFFFF_FF00);
+        set_section_header_field(&mut elf, ".rwtext", SH_ADDR, 0xFFFF_FFF0);
+
+        assert!(matches!(esp32c6_image(&elf), Err(Error::InvalidElf(_))));
+    }
+
+    #[test]
     fn test_encode_hex() {
         assert_eq!(encode_hex([0u8]), "00");
         assert_eq!(encode_hex([10u8]), "0a");
@@ -1521,7 +1568,7 @@ mod tests {
             Segment::new(0x1200, &[0u8; 0x100]),
         ];
 
-        let merged = merge_adjacent_segments(segments);
+        let merged = merge_adjacent_segments(segments).unwrap();
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].addr, 0x1000);
         assert_eq!(merged[0].size(), 0x300);
