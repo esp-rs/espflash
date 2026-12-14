@@ -52,8 +52,11 @@ const BUNDLED_PARTITION_TABLE_OFFSET: u32 = 0x8000;
 const PARTITION_TABLE_SIZE: u32 = 0x1000;
 
 /// The most partitions that the binary partition table holds. It takes at
-/// most 0xC00 bytes, 32 for each partition and 32 for its MD5 digest.
-const MAX_PARTITIONS: usize = 0xC00 / 32 - 1;
+/// most 0xC00 bytes, which hold the partitions, 32 bytes for each, the entry of
+/// the MD5 digest and at least one end marker. This is the limit of
+/// `gen_esp32part.py` in ESP-IDF. With 95 partitions, `esp-idf-part` cannot
+/// read the table back, because it has no end marker.
+const MAX_PARTITIONS: usize = 0xC00 / 32 - 2;
 
 /// The bundled bootloaders for one chip and crystal frequency.
 #[derive(Clone, Copy)]
@@ -1878,8 +1881,41 @@ mod tests {
     fn partition_table_with_more_partitions_than_its_binary_form_holds_is_an_error() {
         assert!(matches!(
             partition_table_address("partitions_96.csv", None, None),
-            Err(Error::TooManyPartitions { count: 96, max: 95 })
+            Err(Error::TooManyPartitions { count: 96, max: 94 })
         ));
+        assert!(matches!(
+            partition_table_address("partitions_95.csv", None, None),
+            Err(Error::TooManyPartitions { count: 95, max: 94 })
+        ));
+    }
+
+    #[test]
+    fn partition_table_with_the_most_partitions_is_accepted() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let csv = std::fs::read("tests/data/partitions_94.csv").unwrap();
+
+        let image =
+            IdfBootloaderFormat::from_bytes(&elf, &flash_data, Some(&csv), None, None, None)
+                .unwrap();
+        let (address, binary) = flashed(image).swap_remove(1);
+
+        // The binary table has an end marker, so it can be read back
+        assert_eq!(address, BUNDLED_PARTITION_TABLE_OFFSET);
+        assert_eq!(binary.len(), 0xC00);
+        assert_eq!(
+            PartitionTable::try_from_bytes(binary)
+                .unwrap()
+                .partitions()
+                .len(),
+            94
+        );
     }
 
     #[test]
