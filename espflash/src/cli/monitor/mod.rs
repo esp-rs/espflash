@@ -11,7 +11,7 @@
 //! in our monitor the output is displayed immediately upon reading.
 
 use std::{
-    io::{self, ErrorKind, IsTerminal, Read, Write, stdout},
+    io::{self, ErrorKind, Read, Write, stdout},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -98,12 +98,27 @@ impl Drop for RawModeGuard {
 
 /// Returns whether the monitor reads keys from the terminal.
 ///
-/// Without a terminal on stdin, e.g. in a script that redirects it, nobody
-/// types into the monitor. Reading keys would still open the controlling
-/// terminal and switch it to raw mode, which stops a monitor running in the
-/// background (`SIGTTOU`) and takes CTRL+C away from the script.
+/// With `--non-interactive`, only when espflash is in the foreground of a
+/// terminal on stdin. Elsewhere nobody types, and raw mode would stop a
+/// background process (`SIGTTOU`).
 fn reads_keys(non_interactive: bool) -> bool {
-    !non_interactive || io::stdin().is_terminal()
+    !non_interactive || stdin_is_foreground_terminal()
+}
+
+/// Returns whether stdin is a terminal and espflash is in its foreground.
+#[cfg(unix)]
+fn stdin_is_foreground_terminal() -> bool {
+    // `tcgetpgrp` gives -1 when stdin is not a terminal. Both calls only pass
+    // integers, so they are safe.
+    unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() }
+}
+
+/// Returns whether stdin is a terminal.
+#[cfg(not(unix))]
+fn stdin_is_foreground_terminal() -> bool {
+    use std::io::IsTerminal;
+
+    io::stdin().is_terminal()
 }
 
 /// Open a serial monitor on the given serial port, using the given input
