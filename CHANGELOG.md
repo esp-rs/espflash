@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image format is detected from the ELF metadata of `esp-hal` applications when no format is given (#1114)
 - Add ESP32-H21 support (#1121)
 - The monitor warns when a device connected over USB-Serial-JTAG boots into download mode, and explains that resets over USB-Serial-JTAG cannot leave it if the boot pin was low at the last power-on or EN reset (#1132)
+- `IdfBootloaderFormat::from_bytes` takes the partition table and the bootloader as bytes instead of paths, for callers without a file system, e.g. in WebAssembly (#1162)
 
 ### Changed
 
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A bootloader file that cannot be read is reported as a file open error with its path, instead of a connection error (#1162)
 - ESP-IDF images for the ESP32-S31 with 32 KB MMU pages, which ESP-IDF uses at its default 2 MB flash size, are accepted instead of being rejected as an invalid application descriptor (#1160)
 - `list-ports` no longer lists every port twice on macOS, as `/dev/cu.*` and `/dev/tty.*`, unless `--list-all-ports` is given (#1156)
 - Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
