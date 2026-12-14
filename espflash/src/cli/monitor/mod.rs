@@ -204,10 +204,17 @@ pub fn monitor(
         };
 
         let processed = external_processors.process(&buff[0..read_count]);
-        parser.feed(&processed, &mut stdout);
-
         // Don't forget to flush the writer!
-        stdout.flush().ok();
+        let written = parser
+            .feed(&processed, &mut stdout)
+            .and_then(|()| stdout.flush());
+        match written {
+            Ok(()) => {}
+            // Whatever reads our output has exited (e.g. `| head`), so nothing
+            // more can be shown: stop as if CTRL+C was pressed.
+            Err(e) if e.kind() == ErrorKind::BrokenPipe => break,
+            Err(e) => return Err(e).into_diagnostic(),
+        }
 
         if let Some(detector) = &mut download_mode
             && detector.feed(&buff[0..read_count])
