@@ -1548,6 +1548,48 @@ mod tests {
         assert_eq!(flashed(image)[1], (BUNDLED_PARTITION_TABLE_OFFSET, binary));
     }
 
+    #[test]
+    fn from_bytes_refuses_a_partition_table_that_is_too_short() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+
+        // The error of the partition table parser for the bytes
+        // `partition_table`
+        let error = |partition_table: &[u8]| {
+            let result = IdfBootloaderFormat::from_bytes(
+                &elf,
+                &flash_data,
+                Some(partition_table),
+                None,
+                None,
+                None,
+            );
+            match result {
+                Err(Error::Partition(error)) => error,
+                _ => panic!("expected `Error::Partition`"),
+            }
+        };
+
+        // Shorter than the 2-byte magic number of the binary format: it is an
+        // empty CSV file, which has no app partition
+        assert!(matches!(
+            error(&[]).downcast_ref::<esp_idf_part::Error>(),
+            Some(esp_idf_part::Error::NoAppPartition)
+        ));
+        // The first byte of the magic number is not UTF-8, so it is not a CSV
+        // file either
+        assert!(matches!(
+            error(&[0xAA]).downcast_ref::<esp_idf_part::Error>(),
+            Some(esp_idf_part::Error::FromUtf8Error(_))
+        ));
+    }
+
     thread_local! {
         /// The warnings that `warnings` collects on this thread
         static WARNINGS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
