@@ -661,7 +661,9 @@ pub fn print_board_info(flasher: &mut Flasher) -> Result<DeviceInfo> {
 
     println!("Crystal frequency: {}", info.crystal_frequency);
     println!("Flash size:        {}", info.flash_size);
-    println!("Features:          {}", info.features.join(", "));
+    if !info.features.is_empty() {
+        println!("Features:          {}", info.features.join(", "));
+    }
 
     if let Some(ref mac) = info.mac_address {
         println!("MAC address:       {mac}");

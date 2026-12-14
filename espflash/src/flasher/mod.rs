@@ -453,7 +453,7 @@ pub struct DeviceInfo {
     pub crystal_frequency: XtalFrequency,
     /// The total available flash size
     pub flash_size: FlashSize,
-    /// Device features
+    /// Device features, empty in Secure Download Mode
     pub features: Vec<String>,
     /// MAC address
     pub mac_address: Option<String>,
@@ -1098,11 +1098,16 @@ impl Flasher {
         let revision = self.chip_revision()?;
 
         let crystal_frequency = chip.xtal_frequency(self.connection())?;
-        let features = chip
-            .chip_features(self.connection())?
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
+        // Like esptool, report no features in Secure Download Mode, where the
+        // ROM loader does not allow reading the eFuses they come from
+        let features = if self.connection.secure_download_mode {
+            Vec::new()
+        } else {
+            chip.chip_features(self.connection())?
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
 
         let mac_address = (!self.connection.secure_download_mode)
             .then(|| chip.mac_address(self.connection()))
