@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::metadata::Metadata;
 use crate::{
+    Error,
     image_format::{direct_boot::DirectBootFormat, idf::IdfBootloaderFormat},
     target::Chip,
 };
@@ -239,78 +240,95 @@ impl Ord for Segment<'_> {
     }
 }
 
-/// Returns an iterator over all RAM segments for a given chip and ELF file.
+/// Returns all RAM segments for a given chip and ELF file.
 pub(crate) fn ram_segments<'a>(
     chip: Chip,
     elf: &'a ElfFile<'a>,
-) -> impl Iterator<Item = Segment<'a>> {
-    segments(chip, elf).filter(move |segment| !chip.addr_is_flash(segment.addr))
+) -> Result<Vec<Segment<'a>>, Error> {
+    let mut segments = segments(chip, elf)?;
+    segments.retain(|segment| !chip.addr_is_flash(segment.addr));
+    Ok(segments)
 }
 
-/// Returns an iterator over all ROM segments for a given chip and ELF file.
+/// Returns all ROM segments for a given chip and ELF file.
 pub(crate) fn rom_segments<'a>(
     chip: Chip,
     elf: &'a ElfFile<'a>,
-) -> impl Iterator<Item = Segment<'a>> {
-    segments(chip, elf).filter(move |segment| chip.addr_is_flash(segment.addr))
+) -> Result<Vec<Segment<'a>>, Error> {
+    let mut segments = segments(chip, elf)?;
+    segments.retain(|segment| chip.addr_is_flash(segment.addr));
+    Ok(segments)
 }
 
-fn segments<'a>(chip: Chip, elf: &'a ElfFile<'a>) -> impl Iterator<Item = Segment<'a>> {
-    elf.sections()
-        .filter(|section| {
-            let header = section.elf_section_header();
-            let sh_type = header.sh_type(Endianness::Little);
+fn segments<'a>(chip: Chip, elf: &'a ElfFile<'a>) -> Result<Vec<Segment<'a>>, Error> {
+    let sections = elf.sections().filter(|section| {
+        let header = section.elf_section_header();
+        let sh_type = header.sh_type(Endianness::Little);
 
-            section.size() > 0
-                && (sh_type == SHT_PROGBITS || sh_type == SHT_INIT_ARRAY)
-                && header.sh_offset.get(Endianness::Little) > 0
-                && section.address() > 0
-                && !is_empty(section.flags())
-        })
-        .flat_map(move |section| match section.data() {
-            Ok(data) => {
-                let vaddr = section.address() as u32;
-                let addr = load_address(chip, elf, vaddr);
-                if addr != vaddr {
-                    log::info!(
-                        "Placing section `{}` at its load address {addr:#010x} instead of {vaddr:#010x}",
-                        section.name().unwrap_or("<unknown>"),
-                    );
-                }
-                Some(Segment::new(addr, data))
-            }
-            _ => None,
-        })
+        section.size() > 0
+            && (sh_type == SHT_PROGBITS || sh_type == SHT_INIT_ARRAY)
+            && header.sh_offset.get(Endianness::Little) > 0
+            && section.address() > 0
+            && !is_empty(section.flags())
+    });
+
+    let mut segments = Vec::new();
+    for section in sections {
+        let Ok(data) = section.data() else {
+            continue;
+        };
+
+        let vaddr = section.address() as u32;
+        let addr = load_address(chip, elf, vaddr)?;
+        if addr != vaddr {
+            log::info!(
+                "Placing section `{}` at its load address {addr:#010x} instead of {vaddr:#010x}",
+                section.name().unwrap_or("<unknown>"),
+            );
+        }
+        segments.push(Segment::new(addr, data));
+    }
+
+    Ok(segments)
 }
 
 /// Returns the ELF load address of the section at `vaddr` if it differs from
 /// `vaddr` and is not in flash, and `vaddr` otherwise.
 ///
-/// A load address that does not fit in 32 bits is ignored, and the section
-/// stays at its run address, like a load address in flash. The direct boot
-/// format places sections at their load address only, so it returns an error
-/// for such a load address instead.
+/// A load address that does not fit in 32 bits is malformed, so this returns
+/// [`Error::InvalidElf`] for it, like the direct boot format does.
 ///
 /// The bootloader cannot place a segment in flash, so a load address in flash
 /// marks data that the application copies at startup.
-fn load_address(chip: Chip, elf: &ElfFile<'_>, vaddr: u32) -> u32 {
+fn load_address(chip: Chip, elf: &ElfFile<'_>, vaddr: u32) -> Result<u32, Error> {
     let endian = Endianness::Little;
-    let lma = elf
+    let phdr = elf
         .elf_program_headers()
         .iter()
         .filter(|phdr| phdr.p_type(endian) == PT_LOAD)
         .find(|phdr| {
             let start = phdr.p_vaddr(endian);
             (start..start.saturating_add(phdr.p_memsz(endian))).contains(&vaddr)
-        })
-        .and_then(|phdr| {
-            phdr.p_paddr(endian)
-                .checked_add(vaddr - phdr.p_vaddr(endian))
         });
 
-    match lma {
-        Some(lma) if lma != vaddr && !chip.addr_is_flash(lma) => lma,
-        _ => vaddr,
+    let Some(phdr) = phdr else {
+        return Ok(vaddr);
+    };
+
+    let lma = phdr
+        .p_paddr(endian)
+        .checked_add(vaddr - phdr.p_vaddr(endian))
+        .ok_or_else(|| {
+            Error::InvalidElf(
+                format!("The load address of the section at {vaddr:#010x} does not fit in 32 bits")
+                    .into(),
+            )
+        })?;
+
+    if lma != vaddr && !chip.addr_is_flash(lma) {
+        Ok(lma)
+    } else {
+        Ok(vaddr)
     }
 }
 
@@ -327,7 +345,7 @@ mod test {
     use object::read::elf::ElfFile;
 
     use super::segments;
-    use crate::target::Chip;
+    use crate::{Error, target::Chip};
 
     #[test]
     fn test_overlapping_sections_are_removed() {
@@ -337,7 +355,7 @@ mod test {
         .unwrap();
 
         let elf = ElfFile::parse(elf_data.as_slice()).unwrap();
-        let segments = segments(Chip::Esp32, &elf).collect::<Vec<_>>();
+        let segments = segments(Chip::Esp32, &elf).unwrap();
 
         let expected = [
             // (address, size)
@@ -366,6 +384,8 @@ mod test {
 
         let elf = ElfFile::parse(elf_data.as_slice()).unwrap();
         let segments = segments(Chip::Esp32p4, &elf)
+            .unwrap()
+            .into_iter()
             .map(|seg| (seg.addr, seg.size()))
             .collect::<Vec<_>>();
 
@@ -380,7 +400,7 @@ mod test {
     }
 
     #[test]
-    fn test_load_address_past_the_end_of_the_address_space_is_ignored() {
+    fn test_load_address_past_the_end_of_the_address_space_is_an_error() {
         let mut elf_data: Vec<u8> = std::fs::read("tests/data/esp32c6").unwrap();
         // The first program header loads `.trap` and, 0x650 bytes after it,
         // `.rwtext`
@@ -389,11 +409,10 @@ mod test {
         elf_data[paddr..][..4].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
 
         let elf = ElfFile::parse(elf_data.as_slice()).unwrap();
-        let segments = segments(Chip::Esp32c6, &elf)
-            .map(|seg| (seg.addr, seg.size()))
-            .collect::<Vec<_>>();
 
-        assert!(segments.contains(&(0xFFFF_FF00, 0x650)), "{segments:x?}");
-        assert!(segments.contains(&(0x4080_0650, 0x6C0)), "{segments:x?}");
+        assert!(matches!(
+            segments(Chip::Esp32c6, &elf),
+            Err(Error::InvalidElf(_))
+        ));
     }
 }

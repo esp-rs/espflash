@@ -544,11 +544,12 @@ impl<'a> IdfBootloaderFormat<'a> {
         // We need to merge adjacent segments first to avoid the
         // possibility of them overlapping, and then do the padding.
         let mut flash_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
-            rom_segments(flash_data.chip, &elf).collect(),
+            rom_segments(flash_data.chip, &elf)?,
         )?)?;
-        let mut ram_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(
-            ram_segments(flash_data.chip, &elf).collect(),
-        )?)?;
+        let mut ram_segments: Vec<_> = pad_align_segments(merge_adjacent_segments(ram_segments(
+            flash_data.chip,
+            &elf,
+        )?)?)?;
 
         let mut checksum = ESP_CHECKSUM_MAGIC;
         let mut segment_count = 0;

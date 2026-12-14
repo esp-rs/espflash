@@ -125,9 +125,9 @@ impl<'a> DirectBootFormat<'a> {
                 ));
             }
 
-            // The load address is the flash offset of the section. Unlike the
-            // ESP-IDF format (see `load_address`), there is no run address to
-            // fall back to, so a load address past 4 GiB is an error.
+            // The load address is the flash offset of the section. A load
+            // address past 4 GiB is an error, as in the ESP-IDF format (see
+            // `load_address`).
             let addr = phdr
                 .p_paddr(endian)
                 .checked_add(offset - phdr.p_offset(endian))
