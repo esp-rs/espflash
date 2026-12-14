@@ -35,7 +35,7 @@ use self::{
 };
 use crate::{
     command::{Command, CommandResponse, CommandResponseValue, CommandType, DEFAULT_MAX_LEN},
-    error::{ConnectionError, Error, ResultExt, RomError, RomErrorKind},
+    error::{ConnectionError, Error, ResultExt, RomError, RomErrorKind, UnsupportedCommand},
     flasher::stubs::CHIP_DETECT_MAGIC_REG_ADDR,
     target::Chip,
 };
@@ -46,6 +46,8 @@ pub use reset::{ResetAfterOperation, ResetBeforeOperation};
 
 const MAX_CONNECT_ATTEMPTS: usize = 7;
 const MAX_SYNC_ATTEMPTS: usize = 5;
+/// Time for the ROM loader to send all copies of a rejection, as in esptool.
+const UNSUPPORTED_COMMAND_DRAIN_TIME: Duration = Duration::from_millis(200);
 pub(crate) const USB_SERIAL_JTAG_PID: u16 = 0x1001;
 
 #[cfg(unix)]
@@ -670,6 +672,22 @@ impl Connection {
                     .for_command(ty)?
                 {
                     Some(response) if response.return_op == ty as u8 => return Ok(response),
+                    // Like esptool: the ROM loader rejects a command it does
+                    // not support with the opcode of an earlier command and
+                    // the "invalid message" error, and sends that reply up to
+                    // 8 times. Drop the copies, the next command must not
+                    // take one for its reply.
+                    Some(response)
+                        if response.status != 0
+                            && matches!(
+                                RomErrorKind::from(response.error),
+                                RomErrorKind::InvalidMessage
+                            ) =>
+                    {
+                        sleep(UNSUPPORTED_COMMAND_DRAIN_TIME);
+                        connection.serial.clear(serialport::ClearBuffer::Input)?;
+                        return Err(Error::RomError(Box::new(UnsupportedCommand(ty))));
+                    }
                     _ => continue,
                 }
             }
@@ -1070,5 +1088,21 @@ mod tests {
         assert_timed_out(read_reg(|device| {
             stream(device, &response(CommandType::Sync, 0))
         }));
+    }
+
+    #[test]
+    fn command_fails_on_unsupported_command() {
+        // The ESP32 ROM loader's reply to a command it does not support
+        let rejection = [
+            0xc0, 0x01, 0x08, 0x04, 0x00, 0x07, 0x12, 0x20, 0x55, 0x01, 0x05, 0x00, 0x00, 0xc0,
+        ];
+        let (result, _) = read_reg(move |device| {
+            device.read_exact(&mut [0; READ_REG_FRAME_LEN]).unwrap();
+            device.write_all(&rejection).unwrap();
+        });
+        assert!(
+            matches!(&result, Err(Error::RomError(err)) if err.is::<UnsupportedCommand>()),
+            "expected an unsupported command, got {result:?}"
+        );
     }
 }

@@ -35,7 +35,7 @@ use crate::{
 use crate::{
     command::{Command, CommandType},
     connection::{Connection, reset::ResetBeforeOperation},
-    error::{ConnectionError, ResultExt as _},
+    error::{ConnectionError, ResultExt as _, UnsupportedCommand},
     flasher::stubs::{
         CHIP_DETECT_MAGIC_REG_ADDR,
         DEFAULT_TIMEOUT,
@@ -1547,11 +1547,12 @@ fn detect_sdm(connection: &mut Connection) -> Result<(), Error> {
     }
 
     // On older chips, we have to guess by reading something that is always
-    // readable. Like esptool, only a ROM loader that rejects the command means
-    // Secure Download Mode, other errors mean that the chip is not answering.
+    // readable. Like esptool, only a ROM loader that does not support the
+    // command means Secure Download Mode. Other errors, such as a failed read
+    // or no answer, are returned.
     match connection.read_reg(CHIP_DETECT_MAGIC_REG_ADDR) {
         Ok(_) => {}
-        Err(Error::RomError(_)) => {
+        Err(Error::RomError(err)) if err.is::<UnsupportedCommand>() => {
             warn!("Secure Download Mode is enabled on this chip");
             connection.secure_download_mode = true;
         }
@@ -1581,7 +1582,7 @@ impl From<Flasher> for Port {
 mod tests {
     use std::{io::Read, thread};
 
-    use serialport::UsbPortInfo;
+    use serialport::{SerialPort, UsbPortInfo};
 
     use super::*;
     use crate::connection::reset::ResetAfterOperation;
@@ -1603,12 +1604,27 @@ mod tests {
         ]
     }
 
+    /// Rejects a command like the ESP32 ROM loader rejects `GetSecurityInfo`
+    /// after `Sync`: 8 copies, 1 ms apart, of a reply with the opcode of the
+    /// last supported command, status 1 and error 0x05 (invalid message).
+    fn reject(device: &mut Port) {
+        read_frame(device);
+        for _ in 0..8 {
+            device
+                .write_all(&response(CommandType::Sync, 1, 0x05))
+                .unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Runs `detect_sdm` against a device that rejects `GetSecurityInfo`, as
     /// the ESP32 ROM loader does, and then runs `read_reg`.
     fn detect_sdm_with(
         read_reg: impl FnOnce(&mut Port) + Send + 'static,
     ) -> (Result<(), Error>, bool) {
         let (mut device_port, host_port) = Port::pair().unwrap();
+        // Outlasts the host draining a rejection before its next command
+        device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
         let port_info = UsbPortInfo {
             vid: 0,
             pid: 0,
@@ -1625,10 +1641,7 @@ mod tests {
         );
         // The thread returns its port to keep it open until detection finishes
         let device = thread::spawn(move || {
-            read_frame(&mut device_port);
-            device_port
-                .write_all(&response(CommandType::GetSecurityInfo, 1, 0x05))
-                .unwrap();
+            reject(&mut device_port);
             read_reg(&mut device_port);
             device_port
         });
@@ -1639,13 +1652,8 @@ mod tests {
     }
 
     #[test]
-    fn rejected_read_reg_means_secure_download_mode() {
-        let (result, sdm) = detect_sdm_with(|device| {
-            read_frame(device);
-            device
-                .write_all(&response(CommandType::ReadReg, 1, 0x05))
-                .unwrap();
-        });
+    fn unsupported_read_reg_means_secure_download_mode() {
+        let (result, sdm) = detect_sdm_with(reject);
         assert!(result.is_ok(), "{result:?}");
         assert!(sdm);
     }
@@ -1659,6 +1667,21 @@ mod tests {
                 .unwrap();
         });
         assert!(result.is_ok(), "{result:?}");
+        assert!(!sdm);
+    }
+
+    #[test]
+    fn failed_read_reg_is_not_secure_download_mode() {
+        let (result, sdm) = detect_sdm_with(|device| {
+            read_frame(device);
+            device
+                .write_all(&response(CommandType::ReadReg, 1, 0x05))
+                .unwrap();
+        });
+        assert!(
+            matches!(&result, Err(Error::RomError(err)) if !err.is::<UnsupportedCommand>()),
+            "expected a ROM error, got {result:?}"
+        );
         assert!(!sdm);
     }
 
