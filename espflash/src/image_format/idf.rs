@@ -1820,7 +1820,16 @@ mod tests {
 
     #[test]
     fn empty_partition_table_is_an_error() {
-        assert!(partition_table_address("partitions_empty.csv", None, None).is_err());
+        // An empty file has no app partition
+        let Err(Error::Partition(error)) =
+            partition_table_address("partitions_empty.csv", None, None)
+        else {
+            panic!("expected `Error::Partition`");
+        };
+        assert!(matches!(
+            error.downcast_ref::<esp_idf_part::Error>(),
+            Some(esp_idf_part::Error::NoAppPartition)
+        ));
     }
 
     #[test]
