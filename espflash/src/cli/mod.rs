@@ -25,7 +25,7 @@ use clap::{Args, ValueEnum};
 use clap_complete::Shell;
 use comfy_table::{Attribute, Cell, Color, Table, modifiers, presets::UTF8_FULL};
 use config::{PortConfig, ProjectConfig};
-use esp_idf_part::{DataType, Partition, PartitionTable};
+use esp_idf_part::{DataType, FlashLayout, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
@@ -1100,7 +1100,8 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
             .into_diagnostic()?;
     } else if args.to_csv {
         let input = fs::read(&args.partition_table).into_diagnostic()?;
-        let table = PartitionTable::try_from_bytes(input).into_diagnostic()?;
+        let table =
+            PartitionTable::try_from_bytes(input, &FlashLayout::default()).into_diagnostic()?;
 
         // Use either stdout or a file if provided for the output.
         let mut writer: Box<dyn Write> = if let Some(output) = args.output {
@@ -1110,11 +1111,11 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
         };
 
         writer
-            .write_all(table.to_csv().into_diagnostic()?.as_bytes())
+            .write_all(table.to_csv().as_bytes())
             .into_diagnostic()?;
     } else {
         let input = fs::read(&args.partition_table).into_diagnostic()?;
-        let table = PartitionTable::try_from(input).into_diagnostic()?;
+        let table = PartitionTable::try_from(input, &FlashLayout::default()).into_diagnostic()?;
 
         pretty_print(table);
     }
@@ -1122,11 +1123,12 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
     Ok(())
 }
 
-/// Parse a [PartitionTable] from the provided path
+/// Parse a [PartitionTable] from the provided path, with the partition table
+/// at the ESP-IDF default offset of 0x8000
 pub fn parse_partition_table(path: &Path) -> Result<PartitionTable, Error> {
     let data = fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
 
-    Ok(PartitionTable::try_from(data)?)
+    Ok(PartitionTable::try_from(data, &FlashLayout::default())?)
 }
 
 /// Pretty print a partition table

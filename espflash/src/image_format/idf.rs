@@ -12,7 +12,16 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable, bytes_of, from_bytes, pod_read_unaligned};
-use esp_idf_part::{AppType, DataType, Flags, Partition, PartitionTable, SubType, Type};
+use esp_idf_part::{
+    AppType,
+    DataType,
+    Flags,
+    FlashLayout,
+    Partition,
+    PartitionTable,
+    SubType,
+    Type,
+};
 use log::warn;
 use miette::{IntoDiagnostic, Result};
 use object::{
@@ -433,13 +442,24 @@ impl<'a> IdfBootloaderFormat<'a> {
             .unwrap_or(0);
         let min_chip_rev = flash_data.min_chip_rev.max(metadata_min_rev);
 
+        // Without `partition_table_offset`, validate the partitions against the
+        // ESP-IDF default partition table offset, which is the one of the
+        // bundled bootloader.
+        let mut layout = FlashLayout::default();
+        layout.primary_bootloader_offset = Some(flash_data.chip.boot_address());
+        if let Some(offset) = partition_table_offset {
+            layout.partition_table_offset = offset;
+        }
+
         let partition_table = if let Some(partition_table) = partition_table {
-            PartitionTable::try_from(partition_table)?
+            PartitionTable::try_from(partition_table, &layout)?
         } else {
-            default_partition_table(
+            let table = default_partition_table(
                 flash_data.chip,
                 flash_data.flash_settings.size.map(|v| v.size()),
-            )
+            );
+            table.validate(&layout)?;
+            table
         };
 
         let flash_size = flash_data.flash_settings.size.unwrap_or_default();
@@ -786,26 +806,6 @@ impl<'a> IdfBootloaderFormat<'a> {
             bootloader_warnings.push(format!(
                 "The bundled bootloader reads the partition table at {BUNDLED_PARTITION_TABLE_OFFSET:#x}, not at {partition_table_offset:#x}. Use `--bootloader` with an ESP-IDF bootloader built for this partition table offset."
             ));
-        }
-
-        // Partitions start after the partition table, like in
-        // `gen_esp32part.py`. The primary bootloader and partition table
-        // entries (type 0x02 and 0x03, subtype 0x00) describe the regions below
-        // its end.
-        let is_primary_region = |p: &Partition| {
-            matches!(u8::from(p.ty()), 0x02 | 0x03) && u8::from(p.subtype()) == 0x00
-        };
-        let table_end = partition_table_offset.saturating_add(PARTITION_TABLE_SIZE);
-        if let Some(partition) = partition_table
-            .partitions()
-            .iter()
-            .find(|p| p.offset() < table_end && !is_primary_region(p))
-        {
-            return Err(Error::PartitionBelowPartitionTable {
-                name: partition.name(),
-                partition_offset: partition.offset(),
-                table_end,
-            });
         }
 
         let boot_addr = flash_data.chip.boot_address();
@@ -1336,6 +1336,33 @@ mod tests {
     }
 
     #[test]
+    fn partitions_without_an_offset_start_after_the_given_partition_table() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let csv = b"nvs, data, nvs, , 0x6000,\nfactory, app, factory, , 1M,\n";
+
+        let image = IdfBootloaderFormat::from_bytes(
+            &elf,
+            &flash_data,
+            Some(csv),
+            None,
+            Some(0x10000),
+            None,
+        )
+        .unwrap();
+
+        let partition_table = image.partition_table();
+        assert_eq!(partition_table.find("nvs").unwrap().offset(), 0x11000);
+        assert_eq!(partition_table.find("factory").unwrap().offset(), 0x20000);
+    }
+
+    #[test]
     fn primary_bootloader_and_partition_table_entries_can_start_before_the_end_of_the_table() {
         let given = Some(Path::new(GIVEN_BOOTLOADER));
         let table = "partitions_primary_entries.csv";
@@ -1444,7 +1471,7 @@ mod tests {
             XtalFrequency::_40Mhz,
         );
         let csv = std::fs::read_to_string("tests/data/partitions.csv").unwrap();
-        let partition_table = PartitionTable::try_from_str(csv).unwrap();
+        let partition_table = PartitionTable::try_from_str(csv, &FlashLayout::default()).unwrap();
         let binary = partition_table.to_bin().unwrap();
 
         let image =
