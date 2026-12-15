@@ -182,17 +182,14 @@ impl TestRunner {
             .env("ESPFLASH_SKIP_UPDATE_CHECK", "true");
     }
 
-    fn restore_terminal() {
-        #[cfg(unix)]
-        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            let _ = Command::new("stty").arg("sane").status();
-        }
-    }
-
     fn spawn_and_capture_output(&self, cmd: &mut Command) -> Result<SpawnedCommand> {
         self.setup_command(cmd);
         info!("Spawning command: {cmd:?}");
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Without a terminal on stdin, the monitor reads no keys and leaves the
+        // terminal alone, also when it is killed, as in CI.
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let stdout = child.stdout.take().expect("stdout was configured as piped");
         let stderr = child.stderr.take().expect("stderr was configured as piped");
@@ -268,7 +265,6 @@ impl TestRunner {
 
         let _ = stdout_handle.join();
         let _ = stderr_handle.join();
-        Self::restore_terminal();
 
         let output = output
             .lock()
