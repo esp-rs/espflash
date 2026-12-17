@@ -12,6 +12,7 @@ use std::{
 use clap::{ArgAction, Args, ValueEnum};
 use log::info;
 use serialport::SerialPortType;
+use tempfile::TempDir;
 
 use crate::Result;
 
@@ -130,7 +131,7 @@ pub struct RunTestsArgs {
 pub struct TestRunner {
     /// The workspace directory where the tests are located
     pub workspace: PathBuf,
-    /// The directory containing the test files
+    /// Temporary directory for the tests output (e.g. *.bin)
     pub tests_dir: PathBuf,
     /// Maximum duration of each command
     pub timeout: Duration,
@@ -1625,7 +1626,11 @@ impl TestRunner {
 pub fn run_tests(workspace: &Path, args: RunTestsArgs) -> Result<()> {
     log::info!("Running espflash tests");
 
-    let tests_dir = workspace.join("espflash").join("tests");
+    // Dropping `temp_dir` deletes the directory.
+    // Keep it until the end of the function.
+    let temp_dir = TempDir::with_prefix("espflash_tests_")?;
+    let tests_dir = temp_dir.path().to_path_buf();
+    log::info!("Using temporary tests directory: {}", tests_dir.display());
     // Build once and invoke the resulting executable directly. Running `cargo
     // run` for every assertion used to add overhead and could orphan espflash
     // when the cargo process was killed at a monitor timeout.
