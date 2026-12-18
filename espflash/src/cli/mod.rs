@@ -29,6 +29,7 @@ use esp_idf_part::{DataType, FlashLayout, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
+use object::FileKind;
 use serde::{Deserialize, Serialize};
 use serialport::{FlowControl, SerialPortInfo, SerialPortType, UsbPortInfo};
 
@@ -1564,6 +1565,14 @@ pub fn check_idf_args(
     Ok(())
 }
 
+pub fn check_is_elf(data: &[u8], image: &Path) -> Result<(), Error> {
+    if matches!(FileKind::parse(data), Ok(FileKind::Elf32 | FileKind::Elf64)) {
+        Ok(())
+    } else {
+        Err(Error::NotAnElf(image.display().to_string()))
+    }
+}
+
 mod test {
     use clap::Parser;
 
@@ -1783,6 +1792,18 @@ mod test {
             resolve(Some(EspIdf), &config, &direct_boot, true),
             Some(EspIdf)
         );
+    }
+
+    #[test]
+    fn test_check_is_elf() {
+        let elf = Path::new("tests/data/esp_hal_direct_boot_s3.elf");
+        assert!(check_is_elf(&fs::read(elf).unwrap(), elf).is_ok());
+
+        let img = Path::new("tests/data/esp_hal_direct_boot_s3.img");
+        assert!(matches!(
+            check_is_elf(&fs::read(img).unwrap(), img),
+            Err(Error::NotAnElf(_))
+        ));
     }
 
     #[test]
