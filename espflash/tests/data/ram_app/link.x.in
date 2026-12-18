@@ -1,0 +1,28 @@
+ENTRY(_start)
+
+MEMORY {
+  CODE (rx) : ORIGIN = CODE_ORIGIN, LENGTH = 0x1000
+  DATA (rw) : ORIGIN = DATA_ORIGIN, LENGTH = 0x7000
+}
+
+SECTIONS {
+  .text : {
+    KEEP(*(.text.start))
+    /* Xtensa: the literals precede the code that loads them */
+    *(.literal .text .literal.* .text.*)
+    /* A segment length that is not a multiple of 4 bytes, which the ESP32-S3
+       loaders only accept padded */
+    . = ALIGN(4);
+    BYTE(0)
+  } > CODE
+
+  .rodata : { *(.rodata .rodata.* .srodata .srodata.*) } > DATA
+  .data : { *(.data .data.* .sdata .sdata.*) } > DATA
+  .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.*) } > DATA
+  .blob ALIGN(4) : { KEEP(*(.blob)) } > DATA
+
+  /* RISC-V only, the Xtensa application uses the ROM's stack */
+  _stack_top = ORIGIN(DATA) + LENGTH(DATA);
+
+  /DISCARD/ : { *(.eh_frame) *(.xt.*) }
+}
