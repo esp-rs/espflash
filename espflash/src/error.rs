@@ -389,6 +389,16 @@ pub enum Error {
         table_end: u32,
     },
 
+    /// The partition table has more partitions than its binary form holds
+    #[error("The partition table has {count} partitions, but its binary form holds at most {max}")]
+    #[diagnostic(code(espflash::partition_table::too_many_partitions))]
+    TooManyPartitions {
+        /// Number of partitions in the partition table
+        count: usize,
+        /// Largest number of partitions that the binary form holds
+        max: usize,
+    },
+
     /// App descriptor not present in the binary
     #[error("{0}")]
     #[diagnostic(code(espflash::app_desc::app_descriptor_not_present))]
@@ -547,6 +557,19 @@ pub(crate) enum AppDescriptorError {
         help("Try specifying the MMU page size manually.")
     )]
     IncorrectDescriptorAlignment,
+
+    #[error("The flash segments do not hold the whole app descriptor at {0:#x}")]
+    #[diagnostic(
+        code(espflash::app_descriptor_not_in_flash),
+        help("Place the app descriptor in a section that is loaded into flash")
+    )]
+    NotInFlash(u32),
+
+    #[error(
+        "The app descriptor gives an MMU page size of 2^{0} bytes, which does not fit in 32 bits"
+    )]
+    #[diagnostic(code(espflash::invalid_app_descriptor_mmu_page_size))]
+    InvalidMmuPageSize(u8),
 }
 
 /// Connection-related errors.

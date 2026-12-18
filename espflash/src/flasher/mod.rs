@@ -1129,7 +1129,7 @@ impl Flasher {
         progress: &mut dyn ProgressCallbacks,
     ) -> Result<(), Error> {
         let elf = ElfFile::parse(elf_data)?;
-        if rom_segments(self.chip, &elf).next().is_some() {
+        if !rom_segments(self.chip, &elf)?.is_empty() {
             return Err(Error::ElfNotRamLoadable);
         }
 
@@ -1139,7 +1139,7 @@ impl Flasher {
         );
         target.begin(&mut self.connection).flashing()?;
 
-        for segment in ram_segments(self.chip, &elf) {
+        for segment in ram_segments(self.chip, &elf)? {
             target
                 .write_segment(&mut self.connection, segment, progress)
                 .flashing()?;
