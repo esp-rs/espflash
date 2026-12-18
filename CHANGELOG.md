@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image format is detected from the ELF metadata of `esp-hal` applications when no format is given (#1114)
 - Add ESP32-H21 support (#1121)
 - The monitor warns when a device connected over USB-Serial-JTAG boots into download mode, and explains that resets over USB-Serial-JTAG cannot leave it if the boot pin was low at the last power-on or EN reset (#1132)
+- `IdfBootloaderFormat::from_bytes` takes the partition table and the bootloader as bytes instead of paths, for callers without a file system, e.g. in WebAssembly (#1162)
 
 ### Changed
 
@@ -26,9 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - No longer warn that a baud rate higher than 115,200 can cause issues on every connection at such a rate (#1127)
 - `cli::erase_partitions` takes the partitions to erase, which the new `cli::partitions_to_erase` finds by label or data type (#1127)
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
+- The update check queries crates.io at most once a day instead of on every command (#1147)
+- `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 
 ### Fixed
 
+- A bootloader file that cannot be read is reported as a file open error with its path, instead of a connection error (#1162)
+- ESP-IDF images for the ESP32-S31 with 32 KB MMU pages, which ESP-IDF uses at its default 2 MB flash size, are accepted instead of being rejected as an invalid application descriptor (#1160)
+- `list-ports` no longer lists every port twice on macOS, as `/dev/cu.*` and `/dev/tty.*`, unless `--list-all-ports` is given (#1156)
+- Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
 - An explicitly given `--port` that is a character device but not among the enumerated serial ports, e.g. an on-chip UART of an embedded Linux board, is used instead of failing with "serial port not found" (#1122)
 - `list-ports` prints USB IDs as `VID:PID` instead of `PID:VID` (#1112)
 - Port names are no longer printed twice on Windows (#1112)
@@ -55,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `board-info` decodes the embedded flash and PSRAM of ESP32-S3 chips from their eFuses like esptool, instead of reporting "Embedded Flash" or "Embedded PSRAM" based on the eFuse block version. It lists IEEE802.15.4 for ESP32-C6 and ESP32-H2, and shows ESP32 coding scheme 3 as "None (may contain encoding data)" instead of "Invalid" (#1126)
 - `board-info` decodes the embedded flash and PSRAM of ESP32-S3 chips from their eFuses like esptool, instead of reporting "Embedded Flash" or "Embedded PSRAM" based on the eFuse block version. It reports the embedded flash of ESP32-C2, ESP32-C3 and ESP32-C6, lists IEEE802.15.4 for ESP32-C6 and ESP32-H2, and shows ESP32 coding scheme 3 as "None (may contain encoding data)" instead of "Invalid" (#1126)
 - Secure Download Mode is only assumed when the ROM loader rejects reading a register as an unsupported command, like esptool. A chip that does not answer, e.g. with `--before no-reset-no-sync` while the application runs, is reported as a connection error instead of with a false Secure Download Mode warning. Connecting to an ESP32 no longer waits for two 3 s timeouts, as commands that the ROM loader does not support now fail at once (#1145)
+- Errors such as `erase-region` with an unaligned address or `--no-stub`, a `--format` that contradicts the ELF image and a chip that does not match the ELF image show their error code and help (#1148)
+- With `--non-interactive`, the monitor no longer switches the terminal to raw mode or reads keys from it when stdin is not a terminal, e.g. redirected from `/dev/null`, or when espflash runs in the background, e.g. under `timeout`. It used to stop in the background and leave the terminal in raw mode when killed (#1159)
 
 ### Removed
 
