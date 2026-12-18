@@ -3281,6 +3281,7 @@ dependencies = [
  "serde_yaml",
  "serialport",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

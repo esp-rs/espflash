@@ -329,7 +329,7 @@ pub struct MonitorConfigArgs {
     ///
     /// Only valid when `non_interactive` is also set.
     #[arg(long)]
-    no_reset: bool,
+    pub no_reset: bool,
     /// The encoding of the target's serial output.
     #[arg(long, short = 'L')]
     log_format: Option<LogFormat>,
@@ -514,7 +514,8 @@ pub fn board_info(args: &ConnectArgs, config: &Config) -> Result<()> {
         println!("Security features: None");
     }
 
-    flasher.connection().reset_after(!args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -529,9 +530,8 @@ pub fn checksum_md5(args: &ChecksumMd5Args, config: &Config) -> Result<()> {
     println!("0x{checksum:032x}");
 
     let chip = flasher.chip();
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -661,7 +661,9 @@ pub fn print_board_info(flasher: &mut Flasher) -> Result<DeviceInfo> {
 
     println!("Crystal frequency: {}", info.crystal_frequency);
     println!("Flash size:        {}", info.flash_size);
-    println!("Features:          {}", info.features.join(", "));
+    if !info.features.is_empty() {
+        println!("Features:          {}", info.features.join(", "));
+    }
 
     if let Some(ref mac) = info.mac_address {
         println!("MAC address:       {mac}");
@@ -953,9 +955,8 @@ pub fn erase_flash(args: EraseFlashArgs, config: &Config) -> Result<()> {
     let chip = flasher.chip();
 
     flasher.erase_flash()?;
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     info!("Flash has been erased!");
 
@@ -987,9 +988,8 @@ pub fn erase_region(args: EraseRegionArgs, config: &Config) -> Result<()> {
     );
 
     flasher.erase_region(args.address, args.size)?;
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -1057,8 +1057,8 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
     let mut flasher = connect(&args.connect_args, config, false, false)?;
     print_board_info(&mut flasher)?;
 
-    if args.connect_args.no_stub {
-        flasher.read_flash_rom(
+    if flasher.uses_stub() {
+        flasher.read_flash(
             args.address,
             args.size,
             args.block_size,
@@ -1066,7 +1066,7 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
             args.file,
         )?;
     } else {
-        flasher.read_flash(
+        flasher.read_flash_rom(
             args.address,
             args.size,
             args.block_size,
@@ -1076,9 +1076,8 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
     }
 
     let chip = flasher.chip();
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
