@@ -358,7 +358,10 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     if args.flash_args.monitor {
         let pid = flasher.connection().usb_pid();
 
-        preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
+        // Without a reset, there is no ROM output at the ROM's baud rate
+        if !args.flash_args.ram {
+            preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
+        }
         monitor_args.elf = Some(args.image);
 
         let elfs = load_monitor_elfs(Some(elf_data.as_ref()), &monitor_args, &dev_info)?;

@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `flash --ram` pads every RAM segment to a multiple of 4 bytes, like esptool. A segment of another length failed to load on the ESP32-S3, and with the stub also on other chips when its last block was shorter than 4 bytes (#1171)
+- `flash --ram` sets the baud rate back to 115,200 before starting the image, so a RAM application that keeps the UART configuration prints at the monitor's baud rate instead of the flashing one. The monitor no longer switches a 26 MHz ESP32-C2 to 74,880 baud after `flash --ram`, which does not reset the chip (#1168)
 - `board-info`, `flash` and other commands that print the board information no longer fail in Secure Download Mode on ESP32-C3, ESP32-C6, ESP32-S2 and ESP32-S3. Like esptool, they omit the chip features there (#1163)
 - A bootloader file that cannot be read is reported as a file open error with its path, instead of a connection error (#1162)
 - ESP-IDF images for the ESP32-S31 with 32 KB MMU pages, which ESP-IDF uses at its default 2 MB flash size, are accepted instead of being rejected as an invalid application descriptor (#1160)
