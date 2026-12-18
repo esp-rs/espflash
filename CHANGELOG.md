@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Flasher::uses_stub` returns whether the flash stub is in use (#1129)
 - `--wait` flag to wait for the serial port to appear instead of failing when it is not present (#1116)
 - `--no-verify` and `--no-skip` flags for `write-bin` (#1117)
 - `direct-boot` image format for applications built with `esp-bootloader-direct-boot`, which the ROM starts without a second-stage bootloader. It is rejected on ESP32-C3 revisions before v0.3 and ESP32-P4 revisions before v3.0 (#1114, #1123)
@@ -30,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
+- With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
 
 ### Fixed
 
@@ -45,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without `--partition-table-offset`, write the partition table at 0x8000 for the bundled bootloader, which reads it there (#1107)
 - Serial commands fail with a timeout once their timeout elapses, instead of hanging when a device stops accepting data or keeps sending unrelated output (#1110)
 - `--after watchdog-reset` resets ESP32-C2, ESP32-C3, ESP32-C5, ESP32-C61, ESP32-P4, ESP32-S2, ESP32-S3 and ESP32-S31 with their watchdog on any serial port, and uses a hard reset on the other chips and in Secure Download Mode, like esptool. It used to do nothing on some ports and fail after the operation on other chips, leaving the chip in the bootloader (#1120)
-- The monitor opened after flashing waits for the serial port to reappear when the device has already disconnected, e.g. after `--after watchdog-reset` over USB, instead of failing with an I/O error (#1120)
+- The monitor opened after flashing waits for the serial port to reappear when the device has already disconnected, e.g. after `--after watchdog-reset` over USB, instead of failing with an I/O error (#1120, #1144)
 - `Chip::write_efuse` configures the ESP32-H2 eFuse write timing in the ESP32-H2 eFuse registers instead of the ESP32-S3 register addresses (#1125)
 - `Chip::write_efuse` retries a burn that did not set all bits, and fails if they are still not set after three attempts, instead of reporting success (#1125)
 - `Chip::write_efuse` no longer reports every ESP32 burn outside the 3/4 coding scheme as failed, and checks the decoder status like espefuse (#1125)
@@ -70,6 +72,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `flash --ram` rejects images that overlap the running flash stub before writing them, instead of overwriting the stub and timing out (#1149)
 - `flash --ram` no longer requires the ESP-IDF app descriptor (#1149)
 - With `--non-interactive`, the monitor no longer switches the terminal to raw mode or reads keys from it when stdin is not a terminal, e.g. redirected from `/dev/null`, or when espflash runs in the background, e.g. under `timeout`. It used to stop in the background and leave the terminal in raw mode when killed (#1159)
+- Over USB-Serial-JTAG, every command disables the RTC watchdog and makes the super watchdog feed itself when connecting, like esptool, on every chip with USB-Serial-JTAG. Only flashing disabled the RTC watchdog before, not on ESP32-C6, ESP32-H2, ESP32-H21 and ESP32-H4, and the super watchdog never (#1129)
+- A flash stub that is still running, e.g. after `--after no-reset-no-stub`, is detected when connecting and used like esptool does, also with `--no-stub`. espflash used to upload the stub again, and with `--no-stub` failed with "expected response of at least 20 bytes, received 18 bytes" (#1129)
+- With `--non-interactive` and no port given, the only port that matches a known dev board or a configured USB device is used, as without `--non-interactive`. It used to fail whenever more than one port was detected. Without such a port, it fails instead of asking to confirm a single unknown port (#1129)
+- The hard reset after an operation resets the chip over a UART port also when it was not reset before, e.g. with `--before no-reset`. With DTR still asserted from opening the port, pulsing RTS did not reset the chip, which stayed in the bootloader (#1129)
 
 ### Removed
 

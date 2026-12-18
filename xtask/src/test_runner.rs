@@ -108,7 +108,8 @@ pub struct RunTestsArgs {
     #[arg(long, value_name = "PATH")]
     pub espflash: Option<PathBuf>,
 
-    /// Baud rate for transfer-heavy hardware tests
+    /// Baud rate for hardware tests that use the flash stub. Other tests,
+    /// e.g. board-info, keep the default rate.
     #[arg(long, value_name = "BAUD")]
     pub baud: Option<u32>,
 
@@ -137,7 +138,7 @@ pub struct TestRunner {
     pub timeout: Duration,
     /// espflash executable under test
     pub espflash: PathBuf,
-    /// Baud rate for transfer-heavy hardware tests
+    /// Baud rate for hardware tests that use the flash stub
     pub baud: Option<u32>,
     /// Serial console of the port under test
     pub console: Console,
@@ -329,8 +330,30 @@ impl TestRunner {
         timeout: Duration,
         test_name: &str,
     ) -> Result<()> {
+        let cmd = self.create_espflash_command(args);
+        self.run_simple_command(cmd, expected_contains, timeout, test_name)
+    }
+
+    /// Like [Self::run_simple_command_test], at the configured baud rate.
+    fn run_simple_transfer_command_test(
+        &self,
+        args: &[&str],
+        expected_contains: Option<&[&str]>,
+        timeout: Duration,
+        test_name: &str,
+    ) -> Result<()> {
+        let cmd = self.create_transfer_command(args);
+        self.run_simple_command(cmd, expected_contains, timeout, test_name)
+    }
+
+    fn run_simple_command(
+        &self,
+        mut cmd: Command,
+        expected_contains: Option<&[&str]>,
+        timeout: Duration,
+        test_name: &str,
+    ) -> Result<()> {
         log::info!("Running {test_name} test");
-        let mut cmd = self.create_espflash_command(args);
         let result = self.execute_command(&mut cmd, timeout, None)?;
 
         if result.timed_out {
@@ -478,6 +501,7 @@ impl TestRunner {
             self.test_write_bin_unaligned()?;
             self.test_hold_in_reset()?;
             self.test_reset()?;
+            self.test_running_stub()?;
             self.test_list_ports(extended)?;
             self.test_checksum_md5()?;
             self.test_read_flash()?;
@@ -533,6 +557,7 @@ impl TestRunner {
             "write-bin-unaligned" => self.test_write_bin_unaligned(),
             "hold-in-reset" => self.test_hold_in_reset(),
             "reset" => self.test_reset(),
+            "running-stub" => self.test_running_stub(),
             "checksum-md5" => self.test_checksum_md5(),
             "list-ports" => self.test_list_ports(true),
             "partition-table" | "offline" => self.test_offline_commands(chip),
@@ -819,7 +844,7 @@ impl TestRunner {
         )?;
 
         // Erase the start of the image, so only the written binary can boot.
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["erase-region", "0x0", "0x1000"],
             Some(&["Erasing region at"]),
             self.timeout,
@@ -1014,7 +1039,7 @@ impl TestRunner {
         log::info!("Running erase-flash test");
         let flash_output = self.flash_output_file();
 
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["erase-flash"],
             Some(&["Flash has been erased!"]),
             self.timeout,
@@ -1022,7 +1047,7 @@ impl TestRunner {
         )?;
 
         // Read a portion of the flash to verify it's erased
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["read-flash", "0", "0x4000", flash_output.to_str().unwrap()],
             Some(&["Flash content successfully read"]),
             self.timeout,
@@ -1062,7 +1087,7 @@ impl TestRunner {
         }
 
         // Valid erase - should succeed
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["erase-region", "0x1000", "0x1000"],
             Some(&["Erasing region at"]),
             self.timeout,
@@ -1070,7 +1095,7 @@ impl TestRunner {
         )?;
 
         // Read the region to verify it was erased
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &[
                 "read-flash",
                 "0x1000",
@@ -1169,13 +1194,13 @@ impl TestRunner {
         let pattern = vec![0x5a; 256];
         fs::write(&pattern_file, &pattern)?;
 
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["write-bin", "0x9000", pattern_file.to_str().unwrap()],
             Some(&["Binary successfully written to flash!"]),
             self.timeout,
             "populate partition",
         )?;
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &[
                 "erase-parts",
                 "nvs",
@@ -1186,7 +1211,7 @@ impl TestRunner {
             self.timeout,
             "erase named partition",
         )?;
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &[
                 "read-flash",
                 "0x9000",
@@ -1325,7 +1350,7 @@ impl TestRunner {
 
         // Ensure the test region can be programmed regardless of the current
         // flash contents.
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["erase-region", "0x0", "0x1000"],
             Some(&["Erasing region at"]),
             self.timeout,
@@ -1333,7 +1358,7 @@ impl TestRunner {
         )?;
 
         // Write the pattern to the flash
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["write-bin", "0x0", pattern_file.to_str().unwrap()],
             Some(&["Binary successfully written to flash!"]),
             self.timeout,
@@ -1345,7 +1370,7 @@ impl TestRunner {
             log::info!("Testing read-flash with length: {len}");
 
             // Test normal read
-            self.run_simple_command_test(
+            self.run_simple_transfer_command_test(
                 &[
                     "read-flash",
                     "--block-size",
@@ -1557,16 +1582,17 @@ impl TestRunner {
     pub fn test_checksum_md5(&self) -> Result<()> {
         log::info!("Running checksum-md5 test");
 
-        // First erase the flash
-        self.run_simple_command_test(
-            &["erase-flash"],
-            Some(&["Flash has been erased!"]),
+        // Erase only the checked sector: erasing the whole flash takes over
+        // 20 s on some chips, and `test_erase_flash` already covers it.
+        self.run_simple_transfer_command_test(
+            &["erase-region", "0x1000", "0x1000"],
+            Some(&["Erasing region at"]),
             self.timeout,
-            "erase-flash for checksum",
+            "erase-region for checksum",
         )?;
 
         // Then check the MD5 checksum of a region
-        self.run_simple_command_test(
+        self.run_simple_transfer_command_test(
             &["checksum-md5", "0x1000", "0x100"],
             Some(&["0x827f263ef9fb63d05499d14fcef32f60"]),
             self.timeout,
@@ -1617,6 +1643,69 @@ impl TestRunner {
             Some(&["Leaving target device in the ROM bootloader"]),
             self.timeout,
             "hold-in-reset",
+        )?;
+        Ok(())
+    }
+
+    /// Tests connecting without a reset to a flash stub that is still running,
+    /// which only answers the stub protocol, with and without `--no-stub`.
+    ///
+    /// The stub keeps the baud rate it was left at, so all steps use 115200.
+    pub fn test_running_stub(&self) -> Result<()> {
+        let result = self.connect_to_running_stub();
+        // Also after a failure, don't leave the device in the stub for the
+        // next job on this board: resets that don't sample the strapping pins
+        // again, e.g. over JTAG, keep it in download mode.
+        let reset = self.test_reset();
+        result.and(reset)
+    }
+
+    fn connect_to_running_stub(&self) -> Result<()> {
+        self.run_simple_command_test(
+            &[
+                "board-info",
+                "--baud",
+                "115200",
+                "--after",
+                "no-reset-no-stub",
+            ],
+            Some(&["Staying in flasher stub"]),
+            self.timeout,
+            "leave the flash stub running",
+        )?;
+        self.run_simple_command_test(
+            &[
+                "board-info",
+                "--baud",
+                "115200",
+                "--before",
+                "no-reset",
+                "--after",
+                "no-reset-no-stub",
+            ],
+            Some(&["The flash stub is already running, no upload is necessary"]),
+            self.timeout,
+            "connect to the running flash stub",
+        )?;
+        let flash_output = self.flash_output_file();
+        self.run_simple_command_test(
+            &[
+                "read-flash",
+                "--baud",
+                "115200",
+                "--before",
+                "no-reset",
+                "--no-stub",
+                "0x0",
+                "0x200",
+                flash_output.to_str().unwrap(),
+            ],
+            Some(&[
+                "The flash stub is already running, using it instead of the ROM loader",
+                "Flash content successfully read and written to",
+            ]),
+            self.timeout,
+            "read flash through the running flash stub with --no-stub",
         )?;
         Ok(())
     }

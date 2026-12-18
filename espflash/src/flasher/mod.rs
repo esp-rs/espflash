@@ -26,7 +26,7 @@ use crate::connection::Port;
 #[cfg(feature = "serialport")]
 pub use crate::connection::SecurityInfo;
 #[cfg(feature = "serialport")]
-use crate::target::{DefaultProgressCallback, ProgressCallbacks};
+use crate::target::{DefaultProgressCallback, ProgressCallbacks, WDT_WKEY};
 use crate::{
     Error,
     target::{Chip, XtalFrequency},
@@ -57,6 +57,11 @@ pub(crate) const TRY_SPI_PARAMS: [SpiAttachParams; 2] =
 pub(crate) const FLASH_SECTOR_SIZE: usize = 0x1000;
 pub(crate) const FLASH_WRITE_SIZE: usize = 0x400;
 pub(crate) const STUB_FLASH_WRITE_SIZE: usize = 0x4000;
+/// Highest baud rate the ROM loaders receive reliably. Through a CP2102N, the
+/// ESP32-C2 ROM drops data at 1,152,000 baud and the ESP32-C61 ROM at
+/// 1,500,000 baud.
+#[cfg(feature = "serialport")]
+const MAX_ROM_BAUD: u32 = 921_600;
 
 /// Supported flash frequencies
 ///
@@ -590,7 +595,18 @@ impl Flasher {
             return Err(Box::new((e, connection)));
         }
 
-        if let Err(e) = detect_sdm(&mut connection) {
+        // Like esptool, use a stub that is still running, which only answers
+        // the stub protocol, rather than loading it again.
+        let stub_running = connection.stub_running;
+        if stub_running && use_stub {
+            info!("The flash stub is already running, no upload is necessary");
+        } else if stub_running {
+            warn!("The flash stub is already running, using it instead of the ROM loader");
+        }
+        let use_stub = use_stub || stub_running;
+
+        // The stub does not run in Secure Download Mode
+        if !stub_running && let Err(e) = detect_sdm(&mut connection) {
             return Err(Box::new((e, connection)));
         }
 
@@ -639,24 +655,58 @@ impl Flasher {
             chip_revision,
             flash_size: None,
             spi_params: SpiAttachParams::default(),
-            use_stub,
+            // Unless the stub is already running, `load_stub` sets this once
+            // the stub runs
+            use_stub: stub_running,
             verify,
             skip,
         };
 
         if flasher.connection.before_operation() == ResetBeforeOperation::NoResetNoSync {
+            // The loader of a previous connection is still running.
+            flasher.use_stub = use_stub;
             return Ok(flasher);
         }
+
+        let baud = baud.filter(|&baud| baud > 115_200);
+
+        // Baud rate the loader on the device currently uses
+        let mut loader_baud = match flasher.connection.baud() {
+            Ok(loader_baud) => loader_baud,
+            Err(e) => return Err(Box::new((e, flasher.into_connection()))),
+        };
 
         if !flasher.connection.secure_download_mode {
             if let Err(e) = flasher.power_on_flash() {
                 return Err(Box::new((e, flasher.into_connection())));
             }
+            // The running stub has already disabled the watchdogs
+            if !stub_running && let Err(e) = flasher.disable_watchdog() {
+                return Err(Box::new((e, flasher.into_connection())));
+            }
 
             // Load flash stub if enabled.
-            if use_stub {
+            if use_stub && !stub_running {
                 info!("Using flash stub");
-                if let Err(e) = flasher.load_stub() {
+                // Uploading the stub at 115,200 baud takes about half a second
+                // over UART, so switch the ROM loader to the requested rate
+                // first, as far as it receives reliably. Some ROM loaders
+                // change back to the previous rate when they start the stub.
+                let mut greeting_baud = None;
+                if let Some(baud) = baud
+                    && let Some(keeps_baud) = flasher.chip.rom_keeps_baud_for_stub()
+                {
+                    let rom_baud = baud.min(MAX_ROM_BAUD);
+                    if let Err(e) = flasher.change_baud(rom_baud) {
+                        return Err(Box::new((e, flasher.into_connection())));
+                    }
+                    if keeps_baud {
+                        loader_baud = rom_baud;
+                    } else {
+                        greeting_baud = Some(loader_baud);
+                    }
+                }
+                if let Err(e) = flasher.load_stub(greeting_baud) {
                     return Err(Box::new((e, flasher.into_connection())));
                 }
             }
@@ -666,14 +716,13 @@ impl Flasher {
             }
         } else if use_stub {
             warn!("Stub is not supported in Secure Download Mode, setting --no-stub");
-            flasher.use_stub = false;
         }
 
         // Now that we have established a connection and detected the chip and
         // flash size, we can set the baud rate of the connection to the
         // configured value.
         if let Some(baud) = baud
-            && baud > 115_200
+            && baud != loader_baud
             && let Err(e) = flasher.change_baud(baud)
         {
             return Err(Box::new((e, flasher.into_connection())));
@@ -704,12 +753,31 @@ impl Flasher {
         Ok(self.chip_revision)
     }
 
-    /// Disable the watchdog timer.
+    /// Disables the RTC watchdog and makes the super watchdog feed itself,
+    /// when connected over USB-Serial-JTAG.
+    ///
+    /// Resetting into the bootloader over USB-Serial-JTAG resets neither of
+    /// them, so one that the application or the bootloader armed could reset
+    /// the chip during a long operation. Like esptool, [`Flasher::connect`]
+    /// already does this; the flasher stub also does it when it starts.
     pub fn disable_watchdog(&mut self) -> Result<(), Error> {
-        let mut target = self
-            .chip
-            .flash_target(self.spi_params, self.use_stub, false, false);
-        target.begin(&mut self.connection).flashing()?;
+        let Some(wdt) = self.chip.usb_serial_jtag_watchdogs() else {
+            return Ok(());
+        };
+        // WRITE_REG is not allowed in Secure Download Mode
+        if !self.connection.is_using_usb_serial_jtag() || self.connection.secure_download_mode {
+            return Ok(());
+        }
+
+        debug!("Disabling the RTC watchdog and auto-feeding the super watchdog");
+        let connection = &mut self.connection;
+        connection.write_reg(wdt.rtc_wdt_wprotect, WDT_WKEY, None)?;
+        connection.write_reg(wdt.rtc_wdt_config0, 0, None)?;
+        connection.write_reg(wdt.rtc_wdt_wprotect, 0, None)?;
+        connection.write_reg(wdt.swd_wprotect, wdt.swd_wkey, None)?;
+        connection.update_reg(wdt.swd_config, wdt.swd_auto_feed_en, 1)?;
+        connection.write_reg(wdt.swd_wprotect, 0, None)?;
+
         Ok(())
     }
 
@@ -834,7 +902,12 @@ impl Flasher {
         FlashStub::get_with_rev(self.chip, revision)
     }
 
-    fn load_stub(&mut self) -> Result<(), Error> {
+    /// Uploads and starts the flash stub.
+    ///
+    /// With `greeting_baud`, switches the port to that baud rate for the
+    /// stub's greeting, because the ROM loader changes back to it when it
+    /// starts the stub.
+    fn load_stub(&mut self, greeting_baud: Option<u32>) -> Result<(), Error> {
         debug!("Loading flash stub for chip: {:?}", self.chip);
 
         let stub = self.stub();
@@ -877,6 +950,10 @@ impl Flasher {
 
         debug!("Stub written!");
 
+        if let Some(baud) = greeting_baud {
+            self.connection.set_baud(baud)?;
+        }
+
         match self.connection.read(EXPECTED_STUB_HANDSHAKE.len())? {
             Some(resp) if resp == EXPECTED_STUB_HANDSHAKE.as_bytes() => Ok(()),
             resp => {
@@ -886,6 +963,7 @@ impl Flasher {
                 )))
             }
         }?;
+        self.use_stub = true;
 
         // Re-detect chip to check stub is up
         let chip = self.connection.detect_chip(self.use_stub)?;
@@ -1094,6 +1172,14 @@ impl Flasher {
     /// Whether the connected device is in Secure Download Mode.
     pub fn secure_download_mode(&self) -> bool {
         self.connection.secure_download_mode
+    }
+
+    /// Whether the flash stub is in use, rather than the ROM loader.
+    ///
+    /// A stub that was already running is used even if `use_stub` was false
+    /// when connecting, and none is used in Secure Download Mode.
+    pub fn uses_stub(&self) -> bool {
+        self.use_stub
     }
 
     /// Read and print any information we can about the connected device
