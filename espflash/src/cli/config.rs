@@ -10,6 +10,7 @@
 use std::{
     ffi::OsStr,
     fs::{create_dir_all, read_to_string, write},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -119,24 +120,25 @@ impl Config {
         let project_config_file = Self::project_config_path()?;
         let port_config_file = Self::port_config_path()?;
 
-        let raw_data = read_to_string(&project_config_file).unwrap_or_default();
-        let toml_value = toml::from_str::<toml::Value>(&raw_data)
-            .unwrap_or_else(|_| toml::Value::Table(Default::default()));
-
-        if let toml::Value::Table(top_level) = &toml_value {
-            Self::validate_keys(top_level)?;
-        }
-
-        let project_config: ProjectConfig =
-            toml::from_str(&raw_data).unwrap_or_else(|_| ProjectConfig::default());
-
-        Self::validate_partition_table_path(&project_config)?;
-        Self::validate_bootloader_path(&project_config)?;
+        let raw_data = match read_to_string(&project_config_file) {
+            Ok(data) => data,
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            Err(e) => Err(e)
+                .into_diagnostic()
+                .wrap_err_with(|| format!("Failed to read {}", project_config_file.display()))?,
+        };
+        let project_config = Self::parse_project_config(&raw_data).wrap_err_with(|| {
+            format!("Invalid configuration in {}", project_config_file.display())
+        })?;
 
         debug!("Config: {:#?}", project_config);
 
-        let mut port_config =
-            Self::load_port_config(&port_config_file, &project_config_file, &raw_data)?;
+        let mut port_config = Self::load_port_config(
+            &port_config_file,
+            &project_config_file,
+            &raw_data,
+            &project_config,
+        )?;
         port_config.save_path = port_config_file;
         debug!("Port Config: {:#?}", port_config);
 
@@ -146,7 +148,22 @@ impl Config {
         })
     }
 
-    fn validate_keys(top_level: &toml::map::Map<String, toml::Value>) -> Result<()> {
+    /// Parses and validates the project configuration.
+    ///
+    /// Fails on any invalid content rather than ignoring the whole file, which
+    /// would silently drop the valid settings as well.
+    fn parse_project_config(raw_data: &str) -> Result<ProjectConfig> {
+        let top_level: toml::Table = toml::from_str(raw_data).into_diagnostic()?;
+        Self::validate_keys(&top_level)?;
+
+        let project_config: ProjectConfig = toml::from_str(raw_data).into_diagnostic()?;
+        Self::validate_partition_table_path(&project_config)?;
+        Self::validate_bootloader_path(&project_config)?;
+
+        Ok(project_config)
+    }
+
+    fn validate_keys(top_level: &toml::Table) -> Result<()> {
         let forbidden_keys: &[&[&str]] = &[
             &[
                 "bootloader",
@@ -212,25 +229,21 @@ impl Config {
         port_config_file: &Path,
         project_config_file: &Path,
         raw_data: &str,
+        project_config: &ProjectConfig,
     ) -> Result<PortConfig> {
         if let Ok(data) = read_to_string(port_config_file) {
             toml::from_str(&data).into_diagnostic()
-        } else if let Ok(data) = read_to_string(project_config_file) {
-            if data.contains("[connection]") || data.contains("[[usb_device]]") {
-                log::info!(
-                    "espflash@3 configuration detected. Migrating port config to port_config_file: {:#?}",
-                    port_config_file
-                );
+        } else if raw_data.contains("[connection]") || raw_data.contains("[[usb_device]]") {
+            log::info!(
+                "espflash@3 configuration detected. Migrating port config to port_config_file: {:#?}",
+                port_config_file
+            );
 
-                let port_config: PortConfig = toml::from_str(&data).into_diagnostic()?;
-                let project_config: ProjectConfig = toml::from_str(raw_data).unwrap_or_default();
+            let port_config: PortConfig = toml::from_str(raw_data).into_diagnostic()?;
 
-                Self::write_config(&port_config, port_config_file)?;
-                Self::write_config(&project_config, project_config_file)?;
-                Ok(port_config)
-            } else {
-                Ok(PortConfig::default())
-            }
+            Self::write_config(&port_config, port_config_file)?;
+            Self::write_config(project_config, project_config_file)?;
+            Ok(port_config)
         } else {
             Ok(PortConfig::default())
         }
@@ -291,6 +304,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::flasher::FlashSize;
 
     #[derive(Debug, Deserialize, Serialize)]
     struct TestData {
@@ -368,5 +382,35 @@ mod tests {
 
         let config: ProjectConfig = toml::from_str(r#"format = "EspIdf""#).unwrap();
         assert_eq!(config.format, Some(ImageFormatKind::EspIdf));
+    }
+
+    #[test]
+    fn parses_project_config() {
+        let config = Config::parse_project_config("").unwrap();
+        assert_eq!(config.flash.size, None);
+
+        let config = Config::parse_project_config("[flash]\nsize = \"2MB\"").unwrap();
+        assert_eq!(config.flash.size, Some(FlashSize::_2Mb));
+    }
+
+    #[test]
+    fn rejects_invalid_project_config() {
+        for raw_data in [
+            // Syntax error
+            "[flash\nsize = \"2MB\"",
+            // Invalid value next to a valid one
+            "[flash]\nsize = \"2MB\"\nfrequency = \"41MHz\"",
+            // Wrong type
+            "baudrate = \"fast\"",
+            // Misplaced key
+            "size = \"2MB\"",
+            // Invalid bootloader path
+            "[idf]\nbootloader = \"bootloader.elf\"",
+        ] {
+            assert!(
+                Config::parse_project_config(raw_data).is_err(),
+                "accepted invalid configuration: {raw_data:?}"
+            );
+        }
     }
 }
