@@ -669,9 +669,6 @@ impl Flasher {
         }
 
         let baud = baud.filter(|&baud| baud > 115_200);
-        if baud.is_some() {
-            warn!("Setting baud rate higher than 115,200 can cause issues");
-        }
 
         // Baud rate the loader on the device currently uses
         let mut loader_baud = match flasher.connection.baud() {
