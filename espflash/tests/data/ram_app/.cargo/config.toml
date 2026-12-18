@@ -1,0 +1,5 @@
+[target.'cfg(target_arch = "riscv32")']
+rustflags = ["-C", "link-arg=-Tlink.x"]
+
+[target.'cfg(target_arch = "xtensa")']
+rustflags = ["-C", "link-arg=-Tlink.x", "-C", "link-arg=-nostartfiles"]
