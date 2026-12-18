@@ -1131,7 +1131,9 @@ impl Flasher {
 
     /// Load an ELF image to RAM and execute it
     ///
-    /// Note that this will not touch the flash on the device
+    /// Note that this will not touch the flash on the device. The baud rate is
+    /// set back to 115,200 before the image starts, because it inherits the
+    /// UART configuration.
     pub fn load_elf_to_ram(
         &mut self,
         elf_data: &[u8],
@@ -1169,6 +1171,10 @@ impl Flasher {
             target
                 .write_segment(&mut self.connection, segment, progress)
                 .flashing()?;
+        }
+
+        if self.connection.baud()? != 115_200 {
+            self.change_baud(115_200)?;
         }
 
         target.finish(&mut self.connection, true).flashing()
