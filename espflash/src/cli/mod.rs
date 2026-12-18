@@ -96,7 +96,8 @@ pub struct ConnectArgs {
     #[arg(short = 'p', long, env = "ESPFLASH_PORT")]
     pub port: Option<String>,
     /// Avoids asking the user for interactions like selecting/resetting the
-    /// device
+    /// device. The monitor still reads keys, but only when stdin is a terminal
+    /// and espflash runs in the foreground
     #[arg(long)]
     pub non_interactive: bool,
     /// Wait for the serial port to appear instead of failing when it is not

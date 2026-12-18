@@ -12,6 +12,7 @@ use std::{
 use clap::{ArgAction, Args, ValueEnum};
 use log::info;
 use serialport::SerialPortType;
+use tempfile::TempDir;
 
 use crate::Result;
 
@@ -130,7 +131,7 @@ pub struct RunTestsArgs {
 pub struct TestRunner {
     /// The workspace directory where the tests are located
     pub workspace: PathBuf,
-    /// The directory containing the test files
+    /// Temporary directory for the tests output (e.g. *.bin)
     pub tests_dir: PathBuf,
     /// Maximum duration of each command
     pub timeout: Duration,
@@ -182,17 +183,14 @@ impl TestRunner {
             .env("ESPFLASH_SKIP_UPDATE_CHECK", "true");
     }
 
-    fn restore_terminal() {
-        #[cfg(unix)]
-        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            let _ = Command::new("stty").arg("sane").status();
-        }
-    }
-
     fn spawn_and_capture_output(&self, cmd: &mut Command) -> Result<SpawnedCommand> {
         self.setup_command(cmd);
         info!("Spawning command: {cmd:?}");
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Without a terminal on stdin, the monitor reads no keys and leaves the
+        // terminal alone, also when it is killed, as in CI.
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let stdout = child.stdout.take().expect("stdout was configured as piped");
         let stderr = child.stderr.take().expect("stderr was configured as piped");
@@ -268,7 +266,6 @@ impl TestRunner {
 
         let _ = stdout_handle.join();
         let _ = stderr_handle.join();
-        Self::restore_terminal();
 
         let output = output
             .lock()
@@ -1629,7 +1626,11 @@ impl TestRunner {
 pub fn run_tests(workspace: &Path, args: RunTestsArgs) -> Result<()> {
     log::info!("Running espflash tests");
 
-    let tests_dir = workspace.join("espflash").join("tests");
+    // Dropping `temp_dir` deletes the directory.
+    // Keep it until the end of the function.
+    let temp_dir = TempDir::with_prefix("espflash_tests_")?;
+    let tests_dir = temp_dir.path().to_path_buf();
+    log::info!("Using temporary tests directory: {}", tests_dir.display());
     // Build once and invoke the resulting executable directly. Running `cargo
     // run` for every assertion used to add overhead and could orphan espflash
     // when the cargo process was killed at a monitor timeout.
