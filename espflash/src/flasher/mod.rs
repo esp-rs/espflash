@@ -673,6 +673,12 @@ impl Flasher {
             warn!("Setting baud rate higher than 115,200 can cause issues");
         }
 
+        // Baud rate the loader on the device currently uses
+        let mut loader_baud = match flasher.connection.baud() {
+            Ok(loader_baud) => loader_baud,
+            Err(e) => return Err(Box::new((e, flasher.into_connection()))),
+        };
+
         if !flasher.connection.secure_download_mode {
             if let Err(e) = flasher.power_on_flash() {
                 return Err(Box::new((e, flasher.into_connection())));
@@ -687,13 +693,23 @@ impl Flasher {
                 info!("Using flash stub");
                 // Uploading the stub at 115,200 baud takes about half a second
                 // over UART, so switch the ROM loader to the requested rate
-                // first, as far as it receives reliably.
+                // first, as far as it receives reliably. Some ROM loaders
+                // change back to the previous rate when they start the stub.
+                let mut greeting_baud = None;
                 if let Some(baud) = baud
-                    && let Err(e) = flasher.change_baud(baud.min(MAX_ROM_BAUD))
+                    && let Some(keeps_baud) = flasher.chip.rom_keeps_baud_for_stub()
                 {
-                    return Err(Box::new((e, flasher.into_connection())));
+                    let rom_baud = baud.min(MAX_ROM_BAUD);
+                    if let Err(e) = flasher.change_baud(rom_baud) {
+                        return Err(Box::new((e, flasher.into_connection())));
+                    }
+                    if keeps_baud {
+                        loader_baud = rom_baud;
+                    } else {
+                        greeting_baud = Some(loader_baud);
+                    }
                 }
-                if let Err(e) = flasher.load_stub() {
+                if let Err(e) = flasher.load_stub(greeting_baud) {
                     return Err(Box::new((e, flasher.into_connection())));
                 }
             }
@@ -708,16 +724,11 @@ impl Flasher {
         // Now that we have established a connection and detected the chip and
         // flash size, we can set the baud rate of the connection to the
         // configured value.
-        if let Some(baud) = baud {
-            let current_baud = match flasher.connection.baud() {
-                Ok(current_baud) => current_baud,
-                Err(e) => return Err(Box::new((e, flasher.into_connection()))),
-            };
-            if current_baud != baud
-                && let Err(e) = flasher.change_baud(baud)
-            {
-                return Err(Box::new((e, flasher.into_connection())));
-            }
+        if let Some(baud) = baud
+            && baud != loader_baud
+            && let Err(e) = flasher.change_baud(baud)
+        {
+            return Err(Box::new((e, flasher.into_connection())));
         }
 
         Ok(flasher)
@@ -894,7 +905,12 @@ impl Flasher {
         FlashStub::get_with_rev(self.chip, revision)
     }
 
-    fn load_stub(&mut self) -> Result<(), Error> {
+    /// Uploads and starts the flash stub.
+    ///
+    /// With `greeting_baud`, switches the port to that baud rate for the
+    /// stub's greeting, because the ROM loader changes back to it when it
+    /// starts the stub.
+    fn load_stub(&mut self, greeting_baud: Option<u32>) -> Result<(), Error> {
         debug!("Loading flash stub for chip: {:?}", self.chip);
 
         let stub = self.stub();
@@ -936,6 +952,10 @@ impl Flasher {
         ram_target.finish(&mut self.connection, true).flashing()?;
 
         debug!("Stub written!");
+
+        if let Some(baud) = greeting_baud {
+            self.connection.set_baud(baud)?;
+        }
 
         match self.connection.read(EXPECTED_STUB_HANDSHAKE.len())? {
             Some(resp) if resp == EXPECTED_STUB_HANDSHAKE.as_bytes() => Ok(()),

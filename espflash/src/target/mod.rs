@@ -270,6 +270,26 @@ impl Chip {
         )
     }
 
+    /// Whether the ROM loader keeps a baud rate set with `ChangeBaudrate` when
+    /// it starts the flash stub.
+    ///
+    /// The other ROM loaders return the UART to the baud rate they were
+    /// connected at, so the stub sends its greeting at that rate. `None` for
+    /// chips that have not been checked.
+    #[cfg(feature = "serialport")]
+    pub(crate) fn rom_keeps_baud_for_stub(&self) -> Option<bool> {
+        match self {
+            Chip::Esp32c2 | Chip::Esp32c5 | Chip::Esp32c61 | Chip::Esp32h2 => Some(true),
+            Chip::Esp32
+            | Chip::Esp32c6
+            | Chip::Esp32h4
+            | Chip::Esp32s2
+            | Chip::Esp32s3
+            | Chip::Esp32s31 => Some(false),
+            Chip::Esp32c3 | Chip::Esp32h21 | Chip::Esp32p4 => None,
+        }
+    }
+
     /// Check if RTC WDT reset can be performed
     #[cfg(feature = "serialport")]
     pub fn can_rtc_wdt_reset(&self, connection: &mut Connection) -> Result<bool, Error> {
