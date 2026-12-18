@@ -46,11 +46,12 @@ impl FlashTarget for RamTarget {
     ) -> Result<(), Error> {
         let addr = segment.addr;
 
-        let padding = 4 - segment.data.len() % 4;
-        let block_count = (segment.data.len() + padding).div_ceil(self.block_size);
+        // Like esptool, pad the segment to a multiple of 4 bytes
+        let size = segment.data.len().next_multiple_of(4);
+        let block_count = size.div_ceil(self.block_size);
 
         connection.command(Command::MemBegin {
-            size: segment.data.len() as u32,
+            size: size as u32,
             blocks: block_count as u32,
             block_size: self.block_size as u32,
             offset: addr,
@@ -65,7 +66,7 @@ impl FlashTarget for RamTarget {
         for (i, block) in chunks.enumerate() {
             connection.command(Command::MemData {
                 sequence: i as u32,
-                pad_to: 4,
+                pad_to: block.len().next_multiple_of(4),
                 pad_byte: 0,
                 data: block,
             })?;
