@@ -8,7 +8,13 @@
 use std::fs::OpenOptions;
 use std::str::FromStr;
 #[cfg(feature = "serialport")]
-use std::{borrow::Cow, io::Write, path::PathBuf, thread::sleep, time::Duration};
+use std::{
+    borrow::Cow,
+    io::Write,
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::Duration,
+};
 
 #[cfg(feature = "serialport")]
 use log::{debug, info, warn};
@@ -1495,12 +1501,6 @@ impl Flasher {
 
         let mut data: Vec<u8> = Vec::new();
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
-
         while data.len() < size as usize {
             let block_len = std::cmp::min(BLOCK_LEN, size as usize - data.len());
             let block_offset = offset + data.len() as u32;
@@ -1526,7 +1526,7 @@ impl Flasher {
             data.append(&mut payload[..block_len].to_vec());
         }
 
-        file.write_all(&data)?;
+        write_read_flash_output(&file_path, &data)?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1549,12 +1549,6 @@ impl Flasher {
         self.check_flash_region(offset, size)?;
 
         let mut data = Vec::new();
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
 
         self.connection
             .with_timeout(CommandType::ReadFlash.timeout(), |connection| {
@@ -1606,7 +1600,7 @@ impl Flasher {
             return Err(Error::DigestMismatch(digest, checksum_md5.to_vec()));
         }
 
-        file.write_all(&data)?;
+        write_read_flash_output(&file_path, &data)?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1640,6 +1634,33 @@ impl Flasher {
     pub fn into_connection(self) -> Connection {
         self.connection
     }
+}
+
+/// Writes the data read from the flash to `path`.
+///
+/// The data goes to a temporary file next to `path` first, which then replaces
+/// `path`. If the read or the write fails, an existing file at `path` is kept.
+#[cfg(feature = "serialport")]
+fn write_read_flash_output(path: &Path, data: &[u8]) -> Result<(), Error> {
+    let file_open_error = |e| Error::FileOpenError(path.display().to_string(), e);
+
+    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(".part");
+    let temp_path = path.with_file_name(temp_name);
+
+    let result = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .open(&temp_path)
+        .and_then(|mut file| file.write_all(data))
+        .and_then(|()| std::fs::rename(&temp_path, path));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(file_open_error(e));
+    }
+
+    Ok(())
 }
 
 /// Returns the size encoded in a flash chip ID, if it is a known one.
@@ -1815,5 +1836,44 @@ mod tests {
             "expected a timeout, got {result:?}"
         );
         assert!(!sdm);
+    }
+}
+
+#[cfg(all(test, feature = "serialport"))]
+mod read_flash_output_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("espflash-read-flash-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn replaces_an_existing_file_and_leaves_no_temporary_file() {
+        let dir = temp_dir("replace");
+        let path = dir.join("flash.bin");
+        std::fs::write(&path, b"old content").unwrap();
+
+        write_read_flash_output(&path, b"new").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reports_the_path_when_the_directory_does_not_exist() {
+        let dir = temp_dir("missing");
+        let path = dir.join("missing").join("flash.bin");
+
+        let error = write_read_flash_output(&path, b"data").unwrap_err();
+
+        assert!(
+            matches!(error, Error::FileOpenError(ref p, _) if *p == path.display().to_string())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
