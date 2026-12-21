@@ -736,6 +736,35 @@ pub fn load_monitor_elfs<'a>(
     Ok(MonitorElfs { elfs })
 }
 
+/// Reads the ELF given with `--elf`, if any, for the monitor of a command that
+/// doesn't flash an ELF itself
+pub fn read_monitor_elf(monitor_args: &MonitorConfigArgs) -> Result<Option<Vec<u8>>> {
+    let Some(path) = &monitor_args.elf else {
+        return Ok(None);
+    };
+
+    fs::read(path)
+        .map(Some)
+        .map_err(|e| Error::FileOpenError(path.display().to_string(), e).into())
+}
+
+/// Makes the monitor of a command that flashes an ELF use that ELF
+///
+/// The flashed image is what runs on the device, so an ELF given with `--elf`
+/// is ignored, with a warning.
+pub fn use_flashed_elf_for_monitor(monitor_args: &mut MonitorConfigArgs, image: &Path) {
+    if let Some(elf) = &monitor_args.elf
+        && elf != image
+    {
+        warn!(
+            "`--elf` is ignored when flashing, the monitor uses the symbols of the flashed image '{}'",
+            image.display()
+        );
+    }
+
+    monitor_args.elf = Some(image.to_path_buf());
+}
+
 /// Open a serial monitor
 pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     let mut connect_args = args.connect_args.clone();
@@ -1362,11 +1391,21 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
     let mut buffer = Vec::with_capacity(size.try_into().into_diagnostic()?);
     f.read_to_end(&mut buffer).into_diagnostic()?;
 
+    // Read the ELF for the monitor before connecting, so a bad path doesn't
+    // reset the device
+    let monitor_elf = if args.monitor {
+        read_monitor_elf(&args.monitor_args)?
+    } else {
+        None
+    };
+
     let mut flasher = connect(&args.connect_args, config, args.no_verify, args.no_skip)?;
     let dev_info = print_board_info(&mut flasher)?;
 
     let chip = flasher.chip();
     let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
+
+    ensure_chip_compatibility(chip, monitor_elf.as_deref())?;
 
     flasher.write_bin_to_flash(args.address, &buffer, &mut EspflashProgress::default())?;
 
@@ -1377,7 +1416,7 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
         preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
 
-        let elfs = load_monitor_elfs(None, &monitor_args, &dev_info)?;
+        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, &dev_info)?;
         let elf_refs = elfs.refs();
 
         monitor(
@@ -1492,6 +1531,57 @@ mod test {
     struct TestParser {
         #[clap(flatten)]
         args: IdfFormatArgs,
+    }
+
+    #[derive(Parser)]
+    struct MonitorConfigTestParser {
+        #[clap(flatten)]
+        args: MonitorConfigArgs,
+    }
+
+    #[test]
+    fn test_read_monitor_elf() {
+        assert_eq!(
+            read_monitor_elf(
+                &MonitorConfigTestParser::parse_from("write-bin".split_whitespace()).args
+            )
+            .unwrap(),
+            None
+        );
+
+        let args = MonitorConfigTestParser::parse_from(
+            "write-bin --elf tests/data/esp32c6_backtrace".split_whitespace(),
+        )
+        .args;
+        let elf = read_monitor_elf(&args).unwrap().unwrap();
+        assert_eq!(elf, fs::read("tests/data/esp32c6_backtrace").unwrap());
+        // The ELF can be checked against the connected chip
+        assert!(ensure_chip_compatibility(Chip::Esp32c6, Some(&elf)).is_ok());
+        assert!(ensure_chip_compatibility(Chip::Esp32h2, Some(&elf)).is_err());
+
+        let args = MonitorConfigTestParser::parse_from(
+            "write-bin --elf tests/data/missing.elf".split_whitespace(),
+        )
+        .args;
+        let error = read_monitor_elf(&args).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
+        ));
+    }
+
+    #[test]
+    fn test_use_flashed_elf_for_monitor() {
+        let image = Path::new("app.elf");
+
+        let mut args = MonitorConfigTestParser::parse_from("flash".split_whitespace()).args;
+        use_flashed_elf_for_monitor(&mut args, image);
+        assert_eq!(args.elf.as_deref(), Some(image));
+
+        let mut args =
+            MonitorConfigTestParser::parse_from("flash --elf other.elf".split_whitespace()).args;
+        use_flashed_elf_for_monitor(&mut args, image);
+        assert_eq!(args.elf.as_deref(), Some(image));
     }
 
     #[test]

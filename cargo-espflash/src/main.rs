@@ -373,7 +373,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     }
 
     let mut monitor_args = args.flash_args.monitor_args;
-    monitor_args.elf = Some(build_ctx.artifact_path.clone());
+    use_flashed_elf_for_monitor(&mut monitor_args, &build_ctx.artifact_path);
 
     check_monitor_args(
         &args.flash_args.monitor,
