@@ -406,6 +406,74 @@ pub enum Error {
         table_end: u32,
     },
 
+    /// The partition table offset is not aligned to a flash sector
+    #[error("The partition table offset {0:#x} is not a multiple of 0x1000")]
+    #[diagnostic(
+        code(espflash::partition_table::unaligned_offset),
+        help(
+            "Use the `CONFIG_PARTITION_TABLE_OFFSET` of the bootloader, which is a multiple of 0x1000"
+        )
+    )]
+    UnalignedPartitionTableOffset(u32),
+
+    /// The bundled bootloader does not read the partition table at the given
+    /// offset
+    #[error(
+        "The bundled bootloader reads the partition table at 0x8000, so it can't boot with the partition table at {0:#x}"
+    )]
+    #[diagnostic(
+        code(espflash::partition_table::bundled_bootloader_offset),
+        help(
+            "Use `--bootloader` with an ESP-IDF bootloader built for this partition table offset, or remove `--partition-table-offset`"
+        )
+    )]
+    BundledBootloaderPartitionTableOffset(u32),
+
+    /// Two regions of an image written to flash overlap
+    #[error("The {second} at {second_start:#x} overlaps the {first}, which ends at {first_end:#x}")]
+    #[diagnostic(
+        code(espflash::flash_regions_overlap),
+        help(
+            "Move the partition table with `--partition-table-offset`, or the partitions in the partition table"
+        )
+    )]
+    FlashRegionsOverlap {
+        /// The region at the lower address
+        first: &'static str,
+        /// End of the region at the lower address
+        first_end: u32,
+        /// The region that starts inside the first one
+        second: &'static str,
+        /// Start of the region that starts inside the first one
+        second_start: u32,
+    },
+
+    /// The target app partition is not an app partition
+    #[error("The `{0}` partition is not an app partition")]
+    #[diagnostic(
+        code(espflash::partition_table::not_an_app_partition),
+        help("Select a partition of type `app` with `--target-app-partition`")
+    )]
+    NotAnAppPartition(String),
+
+    /// The minimum chip revision is above the maximum the bootloader supports
+    #[error(
+        "The minimum chip revision v{}.{} is above the maximum revision v{}.{} of the bootloader",
+        min / 100, min % 100, max / 100, max % 100
+    )]
+    #[diagnostic(
+        code(espflash::min_chip_revision_above_max),
+        help(
+            "No chip boots this image. Lower `--min-chip-rev`, or use `--bootloader` with a bootloader that supports this revision"
+        )
+    )]
+    MinChipRevisionAboveMax {
+        /// Minimum chip revision of the image, as `major * 100 + minor`
+        min: u16,
+        /// Maximum chip revision of the bootloader, as `major * 100 + minor`
+        max: u16,
+    },
+
     /// App descriptor not present in the binary
     #[error("{0}")]
     #[diagnostic(code(espflash::app_desc::app_descriptor_not_present))]

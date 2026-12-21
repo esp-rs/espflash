@@ -51,7 +51,6 @@ pub(crate) mod stubs;
 pub(crate) const TRY_SPI_PARAMS: [SpiAttachParams; 2] =
     [SpiAttachParams::default(), SpiAttachParams::esp32_pico_d4()];
 
-#[cfg(feature = "serialport")]
 pub(crate) const FLASH_SECTOR_SIZE: usize = 0x1000;
 pub(crate) const FLASH_WRITE_SIZE: usize = 0x400;
 pub(crate) const STUB_FLASH_WRITE_SIZE: usize = 0x4000;
@@ -742,6 +741,12 @@ impl Flasher {
         }
     }
 
+    /// The flash size set with [`Flasher::set_flash_size`], or else the
+    /// detected one, if any
+    pub fn flash_size(&self) -> Option<FlashSize> {
+        self.flash_size
+    }
+
     fn chip_revision(&mut self) -> Result<Option<(u32, u32)>, Error> {
         if self.chip_revision.is_none() && !self.connection.secure_download_mode {
             let chip = self.chip;
@@ -1299,7 +1304,8 @@ impl Flasher {
         }
 
         // Check every segment before writing any, so that an image which does
-        // not fit leaves the flash untouched.
+        // not fit or can't boot leaves the flash untouched.
+        image_format.check_flash_segments()?;
         let segments = image_format.flash_segments();
         for segment in &segments {
             self.check_flash_region(segment.addr, segment.size())?;

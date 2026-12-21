@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The monitor warns when a device connected over USB-Serial-JTAG boots into download mode, and explains that resets over USB-Serial-JTAG cannot leave it if the boot pin was low at the last power-on or EN reset (#1132)
 - `IdfBootloaderFormat::from_bytes` takes the partition table and the bootloader as bytes instead of paths, for callers without a file system, e.g. in WebAssembly (#1162)
 - `MonitorConfigArgs::no_reset` is public (#1149)
+- `Flasher::flash_size` returns the flash size set with `Flasher::set_flash_size`, or else the detected one
+- `ImageFormat::check_flash_segments` and `IdfBootloaderFormat::check_flash_segments` check that the flash segments can boot before they are written
 
 ### Changed
 
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ESP-IDF specific options (`--bootloader`, `--partition-table`, `--flash-mode`, etc.) are rejected when not using the `esp-idf` format, and their `espflash.toml` counterparts are ignored with a warning (#1114, #1123)
 - Show the vendor name for known USB vendor IDs instead of the manufacturer reported by the OS, which on Windows is the driver vendor, e.g. `(Undefined Vendor)` (#1112)
 - Return an error when a partition starts before the end of the partition table. Primary bootloader and partition table entries are exempt (#1107)
-- Warn when the bundled bootloader is flashed or saved to a merged image with a partition table offset other than 0x8000 (#1107, #1131)
+- Return an error when the bundled bootloader is flashed or saved to a merged image with a partition table offset other than 0x8000, as it only reads the partition table at 0x8000 (#1107, #1131)
 - No longer warn that a baud rate higher than 115,200 can cause issues on every connection at such a rate (#1127)
 - `cli::erase_partitions` takes the partitions to erase, which the new `cli::partitions_to_erase` finds by label or data type (#1127)
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
@@ -35,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `flash` rejects a bootloader, partition table and app that overlap, e.g. a `--partition-table-offset` inside the bootloader, as `save-image --merge` does, instead of flashing a device that doesn't boot
+- A `--partition-table-offset` that is not a multiple of 0x1000 is rejected as such, instead of with an error about the first partition
+- `--target-app-partition` rejects a partition that is not an app partition, instead of writing the app into it
+- With a `--flash-size` larger than the detected flash, `flash` builds the image for the detected size it uses, instead of writing the larger size into the image headers and sizing the default partition table for it
+- A minimum chip revision above the maximum revision of the bootloader is rejected, as no chip boots such an image
 - `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
 - When an ELF has no debug information for an address, the monitor no longer names it after a mapping symbol (`$x`, `$d`), an assembler-local label (`.L0`), a section or a file symbol, or after the function that ends just before it (#1190)
 - `flash --ram` pads every RAM segment to a multiple of 4 bytes, like esptool. A segment of another length failed to load on the ESP32-S3, and with the stub also on other chips when its last block was shorter than 4 bytes (#1171)

@@ -291,7 +291,9 @@ pub struct IdfFormatArgs {
     /// Partition table offset
     ///
     /// Defaults to 0x8000 for the bundled bootloader, and to 0x1000 below the
-    /// first partition for a bootloader given with `--bootloader`.
+    /// first partition for a bootloader given with `--bootloader`. The bundled
+    /// bootloader only reads the partition table at 0x8000, so another offset
+    /// needs `--bootloader` to flash or save a merged image.
     #[arg(long, value_name = "OFFSET", value_parser = parse_u32)]
     pub partition_table_offset: Option<u32>,
     /// Label of target app partition
@@ -824,6 +826,7 @@ pub fn save_elf_as_image<'a>(
     }
 
     if merge {
+        image_format.check_flash_segments()?;
         let mut image = Vec::new();
         for segment in image_format.flash_segments() {
             let addr = segment.addr as usize;

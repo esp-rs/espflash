@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::metadata::Metadata;
 use crate::{
+    Error,
     image_format::{direct_boot::DirectBootFormat, idf::IdfBootloaderFormat},
     target::Chip,
 };
@@ -69,6 +70,15 @@ pub enum ImageFormat<'a> {
 }
 
 impl<'a> ImageFormat<'a> {
+    /// Fails if the segments of [`ImageFormat::flash_segments`] can't boot,
+    /// see [`IdfBootloaderFormat::check_flash_segments`]
+    pub fn check_flash_segments(&self) -> Result<(), Error> {
+        match self {
+            ImageFormat::EspIdf(idf) => idf.check_flash_segments(),
+            ImageFormat::DirectBoot(_) => Ok(()),
+        }
+    }
+
     /// Returns all flashable data segments
     pub fn flash_segments(self) -> Vec<Segment<'a>> {
         match self {
