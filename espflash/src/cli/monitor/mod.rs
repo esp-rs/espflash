@@ -135,7 +135,8 @@ pub fn monitor(
         println!("    CTRL+R    Reset chip");
         println!("    CTRL+C    Exit");
         println!();
-    } else if !monitor_args.no_reset {
+    }
+    if !monitor_args.no_reset {
         reset_after_flash(&mut serial, pid).into_diagnostic()?;
     }
 

@@ -437,7 +437,11 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         }
 
         flash_image(&mut flasher, image_format)?;
-        skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
+        skip_monitor_reset_after_flash(
+            &mut flasher,
+            &mut monitor_args,
+            args.connect_args.non_interactive,
+        );
     }
 
     if args.flash_args.monitor {
