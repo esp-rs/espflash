@@ -25,7 +25,7 @@ use clap::{Args, ValueEnum};
 use clap_complete::Shell;
 use comfy_table::{Attribute, Cell, Color, Table, modifiers, presets::UTF8_FULL};
 use config::{PortConfig, ProjectConfig};
-use esp_idf_part::{DataType, Partition, PartitionTable};
+use esp_idf_part::{DataType, FlashLayout, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
@@ -316,7 +316,7 @@ pub struct MonitorArgs {
 #[non_exhaustive]
 pub struct MonitorConfigArgs {
     /// Baud rate at which to monitor the target device
-    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_u32)]
+    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_nonzero_u32)]
     pub monitor_baud: u32,
     /// ELF image to load the symbols from
     #[arg(long, value_name = "FILE")]
@@ -1088,8 +1088,41 @@ fn erase_partition(flasher: &mut Flasher, part: &Partition) -> Result<()> {
     Ok(flasher.erase_region(offset, size)?)
 }
 
+/// Returns an error if a file cannot be written at `path` because `path` is a
+/// directory or its directory does not exist.
+fn check_output_file(path: &Path) -> Result<(), Error> {
+    let error = |kind, message: &str| {
+        Error::FileOpenError(
+            path.display().to_string(),
+            std::io::Error::new(kind, message),
+        )
+    };
+
+    if path.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::IsADirectory,
+            "the path is a directory",
+        ));
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if !dir.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::NotFound,
+            "the directory does not exist",
+        ));
+    }
+
+    Ok(())
+}
+
 /// Read flash content and write it to a file
 pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
+    // Check the output path before the device is reset into its bootloader.
+    check_output_file(&args.file)?;
+
     let mut flasher = connect(&args.connect_args, config, false, false)?;
     print_board_info(&mut flasher)?;
 
@@ -1135,7 +1168,8 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
             .into_diagnostic()?;
     } else if args.to_csv {
         let input = fs::read(&args.partition_table).into_diagnostic()?;
-        let table = PartitionTable::try_from_bytes(input).into_diagnostic()?;
+        let table =
+            PartitionTable::try_from_bytes(input, &FlashLayout::default()).into_diagnostic()?;
 
         // Use either stdout or a file if provided for the output.
         let mut writer: Box<dyn Write> = if let Some(output) = args.output {
@@ -1145,11 +1179,11 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
         };
 
         writer
-            .write_all(table.to_csv().into_diagnostic()?.as_bytes())
+            .write_all(table.to_csv().as_bytes())
             .into_diagnostic()?;
     } else {
         let input = fs::read(&args.partition_table).into_diagnostic()?;
-        let table = PartitionTable::try_from(input).into_diagnostic()?;
+        let table = PartitionTable::try_from(input, &FlashLayout::default()).into_diagnostic()?;
 
         pretty_print(table);
     }
@@ -1157,11 +1191,12 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
     Ok(())
 }
 
-/// Parse a [PartitionTable] from the provided path
+/// Parse a [PartitionTable] from the provided path, with the partition table
+/// at the ESP-IDF default offset of 0x8000
 pub fn parse_partition_table(path: &Path) -> Result<PartitionTable, Error> {
     let data = fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
 
-    Ok(PartitionTable::try_from(data)?)
+    Ok(PartitionTable::try_from(data, &FlashLayout::default())?)
 }
 
 /// Pretty print a partition table
@@ -1635,6 +1670,22 @@ mod test {
         assert!(parse_u32("12.34").is_err());
     }
 
+    #[derive(Parser)]
+    struct MonitorBaudTestParser {
+        #[clap(flatten)]
+        args: MonitorConfigArgs,
+    }
+
+    #[test]
+    fn test_monitor_baud_rejects_zero() {
+        for baud in ["0", "0x0"] {
+            let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", baud]);
+            assert!(args.is_err());
+        }
+        let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
+        assert_eq!(args.monitor_baud, 115_200);
+    }
+
     #[test]
     fn test_check_idf_args() {
         use ImageFormatKind::{DirectBoot, EspIdf};
@@ -1772,5 +1823,15 @@ mod test {
             assert_eq!(error.code().map(|c| c.to_string()).as_deref(), Some(code));
             assert!(error.help().is_some(), "{code} has no help");
         }
+    }
+
+    #[test]
+    fn check_output_file_rejects_missing_directories_and_directories() {
+        let dir = std::env::temp_dir();
+
+        assert!(check_output_file(&dir.join("espflash-no-such-dir").join("out.bin")).is_err());
+        assert!(check_output_file(&dir).is_err());
+        assert!(check_output_file(&dir.join("out.bin")).is_ok());
+        assert!(check_output_file(Path::new("out.bin")).is_ok());
     }
 }
