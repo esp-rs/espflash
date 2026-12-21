@@ -1515,6 +1515,39 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
     }
 }
 
+/// Checks that the bootloader and partition table files of an ESP-IDF image
+/// can be read, before connecting
+///
+/// The paths come from the arguments or the config file, the same precedence
+/// as [make_image_format]. The partition table is parsed later, once the flash
+/// size is known.
+pub fn check_idf_files(
+    format: ImageFormatKind,
+    idf_format_args: &IdfFormatArgs,
+    config: &Config,
+) -> Result<()> {
+    if format != ImageFormatKind::EspIdf {
+        return Ok(());
+    }
+
+    let project = &config.project_config.idf_format_args;
+    let files = [
+        idf_format_args
+            .bootloader
+            .as_ref()
+            .or(project.bootloader.as_ref()),
+        idf_format_args
+            .partition_table
+            .as_ref()
+            .or(project.partition_table.as_ref()),
+    ];
+    for path in files.into_iter().flatten() {
+        fs::File::open(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+    }
+
+    Ok(())
+}
+
 /// Check that no ESP-IDF specific arguments are given for other formats
 pub fn check_idf_args(
     format: ImageFormatKind,
@@ -1684,6 +1717,55 @@ mod test {
         }
         let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
         assert_eq!(args.monitor_baud, 115_200);
+    }
+
+    #[test]
+    fn test_check_idf_files() {
+        use ImageFormatKind::{DirectBoot, EspIdf};
+
+        let missing = |path: &str| IdfFormatArgs {
+            bootloader: Some(path.into()),
+            ..Default::default()
+        };
+        let check = |format, args: &IdfFormatArgs, config: &Config| {
+            check_idf_files(format, args, config).map_err(|e| match e.downcast_ref::<Error>() {
+                Some(Error::FileOpenError(path, _)) => path.clone(),
+                _ => panic!("unexpected error: {e}"),
+            })
+        };
+        let config = Config::default();
+
+        assert_eq!(check(EspIdf, &IdfFormatArgs::default(), &config), Ok(()));
+        assert_eq!(
+            check(EspIdf, &missing("tests/data/missing.bin"), &config),
+            Err("tests/data/missing.bin".to_owned())
+        );
+        let table = IdfFormatArgs {
+            partition_table: Some("tests/data/missing.csv".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            check(EspIdf, &table, &config),
+            Err("tests/data/missing.csv".to_owned())
+        );
+        // Existing files pass, and other formats don't use the files
+        assert_eq!(
+            check(EspIdf, &missing("tests/data/esp32s3"), &config),
+            Ok(())
+        );
+        assert_eq!(
+            check(DirectBoot, &missing("tests/data/missing.bin"), &config),
+            Ok(())
+        );
+
+        // The config file is used when the argument isn't given
+        let mut from_config = Config::default();
+        from_config.project_config.idf_format_args.partition_table =
+            Some("tests/data/missing.csv".into());
+        assert_eq!(
+            check(EspIdf, &IdfFormatArgs::default(), &from_config),
+            Err("tests/data/missing.csv".to_owned())
+        );
     }
 
     #[test]
