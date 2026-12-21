@@ -373,7 +373,11 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     }
 
     let mut monitor_args = args.flash_args.monitor_args;
-    monitor_args.elf = Some(build_ctx.artifact_path.clone());
+    use_flashed_elf_for_monitor(
+        &mut monitor_args,
+        &build_ctx.artifact_path,
+        args.flash_args.monitor,
+    );
 
     check_monitor_args(
         &args.flash_args.monitor,
@@ -447,7 +451,6 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         if !args.flash_args.ram {
             preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         }
-        monitor_args.elf = Some(build_ctx.artifact_path);
 
         let elfs = load_monitor_elfs(Some(elf_data.as_ref()), &monitor_args, &dev_info)?;
         let elf_refs = elfs.refs();

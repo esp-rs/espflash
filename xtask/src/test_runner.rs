@@ -1536,9 +1536,51 @@ impl TestRunner {
         // Additional regression test for ESP32-C6
         if chip == "esp32c6" {
             self.test_esp32c6_regression(&app_bin)?;
+            self.test_write_bin_backtrace(chip)?;
         }
 
         log::info!("save-image test passed");
+        Ok(())
+    }
+
+    /// Tests that `write-bin --monitor` resolves addresses with the ELF given
+    /// with `--elf`
+    fn test_write_bin_backtrace(&self, chip: &str) -> Result<()> {
+        let app_backtrace = self.app(&format!("{chip}_backtrace"));
+        let backtrace_bin = self.tests_dir.join("backtrace.bin");
+
+        self.run_simple_command_test(
+            &[
+                "save-image",
+                "--merge",
+                "--skip-padding",
+                "--chip",
+                chip,
+                &app_backtrace,
+                backtrace_bin.to_str().unwrap(),
+            ],
+            Some(&["Image successfully saved!"]),
+            self.timeout,
+            "save-image backtrace",
+        )?;
+
+        self.run_timed_transfer_command_test(
+            &[
+                "write-bin",
+                "--no-skip",
+                "--monitor",
+                "--non-interactive",
+                "--all-addresses",
+                "--elf",
+                &app_backtrace,
+                "0x0",
+                backtrace_bin.to_str().unwrap(),
+            ],
+            Some(&["0x42010252", "main", "esp32c6_backtrace/src/bin/main.rs:"]),
+            self.timeout,
+            "write-bin backtrace",
+        )?;
+
         Ok(())
     }
 
