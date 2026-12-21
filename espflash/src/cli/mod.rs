@@ -728,7 +728,7 @@ pub fn load_monitor_elfs<'a>(
     }
 
     if let Some(rom) = &monitor_args.rom_elf {
-        elfs.push(Cow::Owned(fs::read(rom).into_diagnostic()?));
+        elfs.push(Cow::Owned(read_rom_elf(rom)?));
     } else if let Some(rom) = dev_info.rom() {
         elfs.push(Cow::Owned(rom));
     }
@@ -738,7 +738,11 @@ pub fn load_monitor_elfs<'a>(
 
 /// Reads the ELF given with `--elf`, if any, for the monitor of a command that
 /// doesn't flash an ELF itself
+///
+/// Also checks `--rom-elf`, so that both fail before the device is reset.
 pub fn read_monitor_elf(monitor_args: &MonitorConfigArgs) -> Result<Option<Vec<u8>>> {
+    check_rom_elf(monitor_args)?;
+
     let Some(path) = &monitor_args.elf else {
         return Ok(None);
     };
@@ -746,6 +750,30 @@ pub fn read_monitor_elf(monitor_args: &MonitorConfigArgs) -> Result<Option<Vec<u
     fs::read(path)
         .map(Some)
         .map_err(|e| Error::FileOpenError(path.display().to_string(), e).into())
+}
+
+/// Checks that the file given with `--rom-elf`, if any, can be read and is an
+/// ELF file
+///
+/// The monitor reads it after connecting, so call this before connecting.
+pub fn check_rom_elf(monitor_args: &MonitorConfigArgs) -> Result<()> {
+    if let Some(path) = &monitor_args.rom_elf {
+        read_rom_elf(path)?;
+    }
+
+    Ok(())
+}
+
+fn read_rom_elf(path: &Path) -> Result<Vec<u8>> {
+    let data = fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+    if let Err(e) = object::File::parse(data.as_slice()) {
+        return Err(miette::miette!(
+            "`--rom-elf` '{}' is not an ELF file: {e}",
+            path.display()
+        ));
+    }
+
+    Ok(data)
 }
 
 /// Makes the monitor of a command that flashes an ELF use that ELF
@@ -1607,6 +1635,35 @@ mod test {
             error.downcast_ref::<Error>(),
             Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
         ));
+    }
+
+    #[test]
+    fn test_check_rom_elf() {
+        let parse = |line: &str| MonitorConfigTestParser::parse_from(line.split_whitespace()).args;
+
+        assert!(check_rom_elf(&parse("monitor")).is_ok());
+        assert!(check_rom_elf(&parse("monitor --rom-elf tests/data/esp32s3")).is_ok());
+
+        let error = check_rom_elf(&parse("monitor --rom-elf tests/data/missing.elf")).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
+        ));
+
+        let error = check_rom_elf(&parse("monitor --rom-elf tests/data/README.md")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("`--rom-elf` 'tests/data/README.md' is not an ELF file"),
+            "{error}"
+        );
+
+        // `write-bin --monitor` and `monitor` check it with `--elf`
+        let error = read_monitor_elf(&parse(
+            "monitor --elf tests/data/esp32s3 --rom-elf tests/data/README.md",
+        ))
+        .unwrap_err();
+        assert!(error.to_string().contains("is not an ELF file"), "{error}");
     }
 
     #[test]

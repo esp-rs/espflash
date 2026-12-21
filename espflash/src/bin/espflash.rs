@@ -252,6 +252,9 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &monitor_args,
         args.connect_args.non_interactive,
     )?;
+    if args.flash_args.monitor {
+        check_rom_elf(&monitor_args)?;
+    }
 
     let elf_data = fs::read(&args.image).into_diagnostic()?;
     let format = resolve_image_format(args.format, config, &elf_data, args.force)?;

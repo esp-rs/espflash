@@ -326,6 +326,9 @@ fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
 fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let metadata = PackageMetadata::load(&args.build_args.package)?;
     let cargo_config = CargoConfig::load(&metadata.workspace_root, &metadata.package_root);
+    if args.flash_args.monitor {
+        check_rom_elf(&args.flash_args.monitor_args)?;
+    }
 
     let mut flasher = connect(
         &args.connect_args,
