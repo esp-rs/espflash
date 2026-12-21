@@ -327,7 +327,9 @@ pub struct MonitorConfigArgs {
     pub rom_elf: Option<PathBuf>,
     /// Avoids restarting the device before monitoring
     ///
-    /// Only valid when `non_interactive` is also set.
+    /// After flashing, only valid when `non_interactive` is also set. With the
+    /// `monitor` command, the device stays in the bootloader that connecting
+    /// requires until it is reset, e.g. with CTRL+R.
     #[arg(long)]
     pub no_reset: bool,
     /// The encoding of the target's serial output.
@@ -698,19 +700,26 @@ pub fn preprocess_monitor_args(
     }
 }
 
-/// Skips the reset of a monitor opened right after flashing, if the device was
-/// already reset over USB-Serial-JTAG, with a hard or a watchdog reset.
+/// Skips the reset of a monitor opened right after flashing, in interactive
+/// mode, or if the device was already reset over USB-Serial-JTAG, with a hard
+/// or a watchdog reset.
 ///
-/// The monitor receives the output of that boot regardless of the baud rate,
-/// so resetting the device again would only interrupt it. Over UART, the
-/// monitor still resets the device to receive the boot output at the monitor
-/// baud rate.
-pub fn skip_monitor_reset_after_flash(flasher: &mut Flasher, monitor_args: &mut MonitorConfigArgs) {
+/// An interactive monitor shows the boot after the `--after` reset, and resets
+/// the device on CTRL+R. Over USB-Serial-JTAG, the monitor receives the output
+/// of that boot regardless of the baud rate, so resetting the device again
+/// would only interrupt it. Over UART, a non-interactive monitor still resets
+/// the device to receive the boot output at the monitor baud rate.
+pub fn skip_monitor_reset_after_flash(
+    flasher: &mut Flasher,
+    monitor_args: &mut MonitorConfigArgs,
+    non_interactive: bool,
+) {
     let connection = flasher.connection();
-    if matches!(
-        connection.after_operation(),
-        ResetAfterOperation::HardReset | ResetAfterOperation::WatchdogReset
-    ) && connection.is_using_usb_serial_jtag()
+    if !non_interactive
+        || (matches!(
+            connection.after_operation(),
+            ResetAfterOperation::HardReset | ResetAfterOperation::WatchdogReset
+        ) && connection.is_using_usb_serial_jtag())
     {
         monitor_args.no_reset = true;
     }
@@ -741,6 +750,11 @@ pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     let mut connect_args = args.connect_args.clone();
     debug!("The flash stub is not used by `monitor`, `--no-stub` has no effect");
     connect_args.no_stub = true;
+    if args.monitor_args.no_reset && connect_args.before != ResetBeforeOperation::NoResetNoSync {
+        warn!(
+            "Connecting requires the device to be in its bootloader, and `--no-reset` leaves it there: the application does not run until the device is reset"
+        );
+    }
     let mut flasher = connect(&connect_args, config, true, true)?;
     let pid = flasher.connection().usb_pid();
 
@@ -770,8 +784,7 @@ pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     // sessions to timing out on DMI access. rtc_wdt_reset performs a full
     // chip reset that fixes this, but also causes USB re-enumeration, so
     // the port must be reopened.
-    if args.connect_args.non_interactive
-        && !monitor_args.no_reset
+    if !monitor_args.no_reset
         && flasher.connection().is_using_usb_serial_jtag()
         && chip
             .can_rtc_wdt_reset(flasher.connection())
@@ -1408,7 +1421,11 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
         let mut monitor_args = args.monitor_args;
 
         preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
-        skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
+        skip_monitor_reset_after_flash(
+            &mut flasher,
+            &mut monitor_args,
+            args.connect_args.non_interactive,
+        );
 
         let elfs = load_monitor_elfs(None, &monitor_args, &dev_info)?;
         let elf_refs = elfs.refs();
