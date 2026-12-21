@@ -1515,6 +1515,23 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
     }
 }
 
+/// Checks that the header of an ESP-IDF image can describe the flash size
+/// from `--flash-size` or the config file, before connecting
+pub fn check_image_flash_size(
+    format: ImageFormatKind,
+    flash_config_args: &FlashConfigArgs,
+    config: &Config,
+) -> Result<()> {
+    let size = flash_config_args
+        .flash_size
+        .or(config.project_config.flash.size);
+    if let (ImageFormatKind::EspIdf, Some(size)) = (format, size) {
+        size.encode_flash_size()?;
+    }
+
+    Ok(())
+}
+
 /// Check that no ESP-IDF specific arguments are given for other formats
 pub fn check_idf_args(
     format: ImageFormatKind,

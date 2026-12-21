@@ -220,10 +220,15 @@ impl FlashSize {
             _64Mb => 6,
             _128Mb => 7,
             _256Mb => 8,
-            _ => return Err(Error::UnsupportedFlash(self as u8)),
+            _ => return Err(Error::UnsupportedImageFlashSize(self)),
         };
 
         Ok(encoded)
+    }
+
+    /// The name of the size on the command line, such as `4mb`
+    pub(crate) fn cli_name(self) -> String {
+        format!("{self:?}").trim_start_matches('_').to_lowercase()
     }
 
     /// Create a [FlashSize] from an [u8]
