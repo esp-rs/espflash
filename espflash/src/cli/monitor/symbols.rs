@@ -13,7 +13,7 @@ use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind, rea
 /// Section and file symbols, mapping symbols such as the RISC-V `$x` and `$d`
 /// (whose names start with `$`), and assembler-local labels such as `.L0`
 /// don't name code or data.
-fn symbol_table_name<'data, S: ObjectSymbol<'data>>(symbol: &S) -> Option<&'data str> {
+fn meaningful_name<'data, S: ObjectSymbol<'data>>(symbol: &S) -> Option<&'data str> {
     if matches!(symbol.kind(), SymbolKind::Section | SymbolKind::File) {
         return None;
     }
@@ -156,7 +156,7 @@ impl<'sym> Symbols<'sym> {
         let sized = self.object.symbols().find(|symbol| {
             symbol.size() > 0
                 && (symbol.address()..(symbol.address() + symbol.size())).contains(&addr)
-                && symbol_table_name(symbol).is_some()
+                && meaningful_name(symbol).is_some()
         });
         let symbol = sized.or_else(|| {
             self.object
@@ -164,12 +164,15 @@ impl<'sym> Symbols<'sym> {
                 .filter(|symbol| {
                     symbol.size() == 0
                         && symbol.address() == addr
-                        && symbol_table_name(symbol).is_some()
+                        && meaningful_name(symbol).is_some()
                 })
+                // Prefer function symbols over other labels at the same
+                // address: at `0x40800000`, `_vector_table` (FUNC) wins over
+                // `_trap_section_origin` (NOTYPE).
                 .min_by_key(|symbol| symbol.kind() != SymbolKind::Text)
         })?;
 
-        let name = symbol_table_name(&symbol)?;
+        let name = meaningful_name(&symbol)?;
         Some(addr2line::demangle_auto(std::borrow::Cow::Borrowed(name), None).to_string())
     }
 
@@ -213,13 +216,17 @@ mod tests {
 
     #[test]
     fn symbol_table_name_excludes_the_end_of_a_symbol() {
-        // `main` is 50 bytes long, so this is the first byte of the next
-        // function.
+        // `<&str as Display>::fmt` is at `0x42010256` with a size of 16 and
+        // comes before `<&dyn Debug as Debug>::fmt` in the symbol table, so
+        // this is the first byte of the next function.
         assert_eq!(
-            name_at(0x4201_0224 + 50).as_deref(),
+            name_at(0x4201_0266).as_deref(),
+            Some("<&dyn core::fmt::Debug as core::fmt::Debug>::fmt")
+        );
+        assert_eq!(
+            name_at(0x4201_0265).as_deref(),
             Some("<&str as core::fmt::Display>::fmt")
         );
-        assert_eq!(name_at(0x4201_0224 + 49).as_deref(), Some("main"));
     }
 
     #[test]
