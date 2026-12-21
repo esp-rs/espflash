@@ -30,7 +30,7 @@ use super::{Metadata, Segment, ram_segments, rom_segments};
 use crate::{
     Error,
     error::AppDescriptorError,
-    flasher::{FlashData, FlashFrequency, FlashMode, FlashSize},
+    flasher::{FLASH_SECTOR_SIZE, FlashData, FlashFrequency, FlashMode, FlashSize},
     target::{Chip, XtalFrequency},
 };
 
@@ -324,6 +324,9 @@ impl AppDescriptor {
 pub struct IdfBootloaderFormat<'a> {
     boot_addr: u32,
     bootloader: Cow<'a, [u8]>,
+    /// Whether `bootloader` is the bundled one
+    #[serde(default)]
+    bundled_bootloader: bool,
     /// Warnings about the bundled bootloader, logged where it is written
     #[serde(skip)]
     bootloader_warnings: Vec<String>,
@@ -482,6 +485,13 @@ impl<'a> IdfBootloaderFormat<'a> {
         let mut header: ImageHeader = *from_bytes(&bootloader[0..bootloader_header_size]);
         if header.magic != ESP_MAGIC {
             return Err(Error::InvalidBootloader);
+        }
+        // The app header takes the maximum revision of the bootloader
+        if min_chip_rev > header.max_chip_rev_full {
+            return Err(Error::MinChipRevisionAboveMax {
+                min: min_chip_rev,
+                max: header.max_chip_rev_full,
+            });
         }
 
         for _ in 0..header.segment_count {
@@ -736,10 +746,13 @@ impl<'a> IdfBootloaderFormat<'a> {
         let target_app_partition: Partition =
         // Use the target app partition if provided
         if let Some(target_partition) = target_app_partition {
-            partition_table
+            let partition = partition_table
                 .find(target_partition)
-                .ok_or(Error::AppPartitionNotFound)?
-                .clone()
+                .ok_or(Error::AppPartitionNotFound)?;
+            if partition.ty() != Type::App {
+                return Err(Error::NotAnAppPartition(partition.name()));
+            }
+            partition.clone()
         } else {
             // The default partition table contains the "factory" partition, and if a user
             // provides a partition table via command-line then the validation step confirms
@@ -782,10 +795,8 @@ impl<'a> IdfBootloaderFormat<'a> {
             first_partition.offset() - PARTITION_TABLE_SIZE
         });
 
-        if bundled_bootloader_misses_partition_table(bundled_bootloader, partition_table_offset) {
-            bootloader_warnings.push(format!(
-                "The bundled bootloader reads the partition table at {BUNDLED_PARTITION_TABLE_OFFSET:#x}, not at {partition_table_offset:#x}. Use `--bootloader` with an ESP-IDF bootloader built for this partition table offset."
-            ));
+        if !partition_table_offset.is_multiple_of(FLASH_SECTOR_SIZE as u32) {
+            return Err(Error::UnalignedPartitionTableOffset(partition_table_offset));
         }
 
         // Partitions start after the partition table, like in
@@ -813,6 +824,7 @@ impl<'a> IdfBootloaderFormat<'a> {
         Ok(Self {
             boot_addr,
             bootloader,
+            bundled_bootloader,
             bootloader_warnings,
             partition_table,
             flash_segment,
@@ -822,11 +834,55 @@ impl<'a> IdfBootloaderFormat<'a> {
         })
     }
 
+    /// Fails if the segments of [`IdfBootloaderFormat::flash_segments`] can't
+    /// boot: if the bootloader, the partition table and the app overlap, or if
+    /// the bundled bootloader does not find the partition table.
+    ///
+    /// [`IdfBootloaderFormat::ota_segments`] only contains the app, which
+    /// another bootloader can boot, so it does not need this check.
+    pub fn check_flash_segments(&self) -> Result<(), Error> {
+        if bundled_bootloader_misses_partition_table(
+            self.bundled_bootloader,
+            self.partition_table_offset,
+        ) {
+            return Err(Error::BundledBootloaderPartitionTableOffset(
+                self.partition_table_offset,
+            ));
+        }
+
+        let mut regions = [
+            ("bootloader", self.boot_addr, self.bootloader.len() as u32),
+            (
+                "partition table",
+                self.partition_table_offset,
+                PARTITION_TABLE_SIZE,
+            ),
+            ("app", self.flash_segment.addr, self.flash_segment.size()),
+        ];
+        regions.sort_by_key(|&(_, start, _)| start);
+        for (&(first, first_start, first_size), &(second, second_start, _)) in
+            regions.iter().zip(&regions[1..])
+        {
+            let first_end = u64::from(first_start) + u64::from(first_size);
+            if u64::from(second_start) < first_end {
+                return Err(Error::FlashRegionsOverlap {
+                    first,
+                    first_end: u32::try_from(first_end).unwrap_or(u32::MAX),
+                    second,
+                    second_start,
+                });
+            }
+        }
+
+        Ok(())
+    }
+
     /// Returns an iterator over the [Segment]'s that should be placed in flash.
     ///
-    /// Logs a warning when the bundled bootloader does not find the partition
-    /// table or does not support the flash mode, because these segments
-    /// include the bootloader.
+    /// Logs a warning when the bundled bootloader does not support the flash
+    /// mode, because these segments include the bootloader. Call
+    /// [`IdfBootloaderFormat::check_flash_segments`] first to check that they
+    /// can boot.
     pub fn flash_segments<'b>(self) -> impl Iterator<Item = Segment<'b>>
     where
         'a: 'b,
@@ -1353,6 +1409,114 @@ mod tests {
         assert!(!bundled_bootloader_misses_partition_table(false, 0xA000));
     }
 
+    /// Checks the flash segments of an ESP32 image with `table`
+    fn check_flash_segments(
+        table: &str,
+        bootloader: Option<&Path>,
+        offset: Option<u32>,
+    ) -> Result<(), Error> {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let partition_table = Path::new("tests/data").join(table);
+        IdfBootloaderFormat::new(
+            &elf,
+            &flash_data,
+            Some(&partition_table),
+            bootloader,
+            offset,
+            None,
+        )?
+        .check_flash_segments()
+    }
+
+    #[test]
+    fn bundled_bootloader_only_boots_a_partition_table_at_its_offset() {
+        let table = "partitions_app_at_0x40000.csv";
+        assert!(check_flash_segments(table, None, None).is_ok());
+        assert!(matches!(
+            check_flash_segments(table, None, Some(0xA000)),
+            Err(Error::BundledBootloaderPartitionTableOffset(0xA000))
+        ));
+
+        let given = Some(Path::new(GIVEN_BOOTLOADER));
+        assert!(check_flash_segments(table, given, Some(0xA000)).is_ok());
+    }
+
+    #[test]
+    fn partition_table_must_not_overlap_the_bootloader() {
+        // The given ESP32 bootloader is at 0x1000 and ends at 0x7500
+        let given = Some(Path::new(GIVEN_BOOTLOADER));
+        let table = "partitions_app_at_0x40000.csv";
+        assert!(matches!(
+            check_flash_segments(table, given, Some(0x7000)),
+            Err(Error::FlashRegionsOverlap {
+                first: "bootloader",
+                first_end: 0x7500,
+                second: "partition table",
+                second_start: 0x7000,
+            })
+        ));
+        assert!(check_flash_segments(table, given, Some(0x8000)).is_ok());
+    }
+
+    #[test]
+    fn partition_table_offset_must_be_sector_aligned() {
+        let given = Some(Path::new(GIVEN_BOOTLOADER));
+        for bootloader in [None, given] {
+            assert!(matches!(
+                partition_table_address("partitions.csv", bootloader, Some(0x7001)),
+                Err(Error::UnalignedPartitionTableOffset(0x7001))
+            ));
+        }
+    }
+
+    #[test]
+    fn target_app_partition_must_be_an_app_partition() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let partition_table = Some(Path::new("tests/data/partitions.csv"));
+        let image = |target| {
+            IdfBootloaderFormat::new(&elf, &flash_data, partition_table, None, None, Some(target))
+        };
+
+        assert!(matches!(image("nvs"), Err(Error::NotAnAppPartition(name)) if name == "nvs"));
+        assert!(image("factory").is_ok());
+    }
+
+    #[test]
+    fn min_chip_revision_must_not_exceed_the_bootloader_maximum() {
+        // The bundled ESP32-C6 bootloader supports revisions up to v0.99
+        let elf = std::fs::read("tests/data/esp32c6").unwrap();
+        let image = |min_chip_rev| {
+            let flash_data = FlashData::new(
+                FlashSettings::new(None, None, None),
+                min_chip_rev,
+                None,
+                Chip::Esp32c6,
+                XtalFrequency::_40Mhz,
+            );
+            IdfBootloaderFormat::new(&elf, &flash_data, None, None, None, None)
+        };
+
+        assert!(matches!(
+            image(100),
+            Err(Error::MinChipRevisionAboveMax { min: 100, max: 99 })
+        ));
+        assert!(image(99).is_ok());
+    }
+
     /// The address and contents of each segment that is flashed
     fn flashed(image: IdfBootloaderFormat<'_>) -> Vec<(u32, Vec<u8>)> {
         image
@@ -1521,11 +1685,6 @@ mod tests {
 
     #[test]
     fn bundled_bootloader_warnings_are_logged_only_where_it_is_written() {
-        let (flash, ota) = bootloader_warnings(None, None, Some(0xA000));
-        assert_eq!(flash.len(), 1, "{flash:?}");
-        assert!(flash[0].contains("at 0x8000, not at 0xa000"), "{flash:?}");
-        assert!(ota.is_empty(), "{ota:?}");
-
         let (flash, ota) = bootloader_warnings(Some(FlashMode::Qout), None, None);
         assert_eq!(flash.len(), 1, "{flash:?}");
         assert!(flash[0].contains("bootloader for QOUT"), "{flash:?}");
@@ -1548,36 +1707,52 @@ mod tests {
         }
     }
 
+    /// The chip, crystal frequency and revision of each bundled bootloader,
+    /// and the start of its file name
+    const BUNDLED_BOOTLOADERS: [(Chip, XtalFrequency, u16, &str); 18] = [
+        (Chip::Esp32, XtalFrequency::_26Mhz, 0, "esp32_26"),
+        (Chip::Esp32, XtalFrequency::_40Mhz, 0, "esp32"),
+        (Chip::Esp32c2, XtalFrequency::_26Mhz, 0, "esp32c2_26"),
+        (Chip::Esp32c2, XtalFrequency::_40Mhz, 0, "esp32c2"),
+        (Chip::Esp32c3, XtalFrequency::_40Mhz, 0, "esp32c3"),
+        (Chip::Esp32c5, XtalFrequency::_40Mhz, 0, "esp32c5"),
+        (Chip::Esp32c5, XtalFrequency::_48Mhz, 0, "esp32c5"),
+        (Chip::Esp32c6, XtalFrequency::_40Mhz, 0, "esp32c6"),
+        (Chip::Esp32c61, XtalFrequency::_40Mhz, 0, "esp32c61"),
+        (Chip::Esp32h2, XtalFrequency::_32Mhz, 0, "esp32h2"),
+        (Chip::Esp32h21, XtalFrequency::_32Mhz, 0, "esp32h21"),
+        (Chip::Esp32h4, XtalFrequency::_32Mhz, 1, "esp32h4-v0.0"),
+        (Chip::Esp32h4, XtalFrequency::_32Mhz, 2, "esp32h4-v0.2"),
+        (Chip::Esp32p4, XtalFrequency::_40Mhz, 0, "esp32p4-v0"),
+        (Chip::Esp32p4, XtalFrequency::_40Mhz, 300, "esp32p4-v3"),
+        (Chip::Esp32s2, XtalFrequency::_40Mhz, 0, "esp32s2"),
+        (Chip::Esp32s3, XtalFrequency::_40Mhz, 0, "esp32s3"),
+        (Chip::Esp32s31, XtalFrequency::_40Mhz, 0, "esp32s31"),
+    ];
+
     #[test]
     fn each_chip_crystal_and_revision_gets_its_own_bootloaders() {
-        let arms = [
-            (Chip::Esp32, XtalFrequency::_26Mhz, 0, "esp32_26"),
-            (Chip::Esp32, XtalFrequency::_40Mhz, 0, "esp32"),
-            (Chip::Esp32c2, XtalFrequency::_26Mhz, 0, "esp32c2_26"),
-            (Chip::Esp32c2, XtalFrequency::_40Mhz, 0, "esp32c2"),
-            (Chip::Esp32c3, XtalFrequency::_40Mhz, 0, "esp32c3"),
-            (Chip::Esp32c5, XtalFrequency::_40Mhz, 0, "esp32c5"),
-            (Chip::Esp32c5, XtalFrequency::_48Mhz, 0, "esp32c5"),
-            (Chip::Esp32c6, XtalFrequency::_40Mhz, 0, "esp32c6"),
-            (Chip::Esp32c61, XtalFrequency::_40Mhz, 0, "esp32c61"),
-            (Chip::Esp32h2, XtalFrequency::_32Mhz, 0, "esp32h2"),
-            (Chip::Esp32h21, XtalFrequency::_32Mhz, 0, "esp32h21"),
-            (Chip::Esp32h4, XtalFrequency::_32Mhz, 1, "esp32h4-v0.0"),
-            (Chip::Esp32h4, XtalFrequency::_32Mhz, 2, "esp32h4-v0.2"),
-            (Chip::Esp32p4, XtalFrequency::_40Mhz, 0, "esp32p4-v0"),
-            (Chip::Esp32p4, XtalFrequency::_40Mhz, 300, "esp32p4-v3"),
-            (Chip::Esp32s2, XtalFrequency::_40Mhz, 0, "esp32s2"),
-            (Chip::Esp32s3, XtalFrequency::_40Mhz, 0, "esp32s3"),
-            (Chip::Esp32s31, XtalFrequency::_40Mhz, 0, "esp32s31"),
-        ];
-
-        for (chip, xtal, revision, name) in arms {
+        for (chip, xtal, revision, name) in BUNDLED_BOOTLOADERS {
             let bundled = default_bootloaders(chip, xtal, Some(revision), 0).unwrap();
             let file =
                 |suffix| std::fs::read(format!("resources/bootloaders/{name}{suffix}")).unwrap();
 
             assert_eq!(bundled.dio, file("-bootloader.bin"), "{name}");
             assert_eq!(bundled.qio, file("-qio-bootloader.bin"), "{name}");
+        }
+    }
+
+    #[test]
+    fn bundled_bootloaders_end_before_the_partition_table() {
+        for (chip, xtal, revision, name) in BUNDLED_BOOTLOADERS {
+            let bundled = default_bootloaders(chip, xtal, Some(revision), 0).unwrap();
+            for bootloader in [bundled.dio, bundled.qio] {
+                let end = chip.boot_address() as usize + bootloader.len();
+                assert!(
+                    end <= BUNDLED_PARTITION_TABLE_OFFSET as usize,
+                    "{name}: {end:#x}"
+                );
+            }
         }
     }
 

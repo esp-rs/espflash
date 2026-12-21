@@ -297,9 +297,8 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     ensure_chip_compatibility(chip, Some(elf_data.as_slice()))?;
 
     let mut flash_config = args.flash_config_args;
-    flash_config.flash_size = flash_config
-        .flash_size // Use CLI argument if provided
-        .or(config.project_config.flash.size) // If no CLI argument, try the config file
+    flash_config.flash_size = flasher
+        .flash_size() // The CLI argument or config file, capped at the detected size
         .or_else(|| flasher.flash_detect().ok().flatten()) // Try detecting flash size next
         .or_else(|| Some(FlashSize::default())); // Otherwise, use a reasonable default value
 
@@ -338,6 +337,10 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
             None,
             detected_chip_revision,
         )?;
+
+        // Before erasing partitions, so that an image that can't boot leaves
+        // the flash untouched
+        image_format.check_flash_segments()?;
 
         // If using ESP-IDF image format, check if we need to erase partitions.
         if let ImageFormat::EspIdf(idf_format) = &image_format
