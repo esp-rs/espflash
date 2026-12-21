@@ -14,11 +14,13 @@ use std::{
 use bytemuck::{Pod, Zeroable, bytes_of, from_bytes, pod_read_unaligned};
 use esp_idf_part::{
     AppType,
+    BootloaderType,
     DataType,
     Flags,
     FlashLayout,
     Partition,
     PartitionTable,
+    PartitionTableType,
     SubType,
     Type,
 };
@@ -786,21 +788,11 @@ impl<'a> IdfBootloaderFormat<'a> {
             data: Cow::Owned(data),
         };
 
-        // If the user did not specify a partition offset, use the offset of
-        // the bundled bootloader. For another bootloader, we need to assume
-        // that the partition offset is (first partition offset) - 0x1000,
-        // since this is the most common case.
-        let partition_table_offset = partition_table_offset.unwrap_or_else(|| {
-            if bundled_bootloader {
-                return BUNDLED_PARTITION_TABLE_OFFSET;
-            }
-            let partitions = partition_table.partitions();
-            let first_partition = partitions
-                .iter()
-                .min_by(|a, b| a.offset().cmp(&b.offset()))
-                .unwrap();
-            first_partition.offset() - PARTITION_TABLE_SIZE
-        });
+        let partition_table_offset = match partition_table_offset {
+            Some(offset) => offset,
+            None if bundled_bootloader => BUNDLED_PARTITION_TABLE_OFFSET,
+            None => given_bootloader_partition_table_offset(&partition_table),
+        };
 
         if bundled_bootloader_misses_partition_table(bundled_bootloader, partition_table_offset) {
             bootloader_warnings.push(format!(
@@ -875,6 +867,29 @@ impl<'a> IdfBootloaderFormat<'a> {
     pub fn partition_table(&self) -> PartitionTable {
         self.partition_table.clone()
     }
+}
+
+/// The partition table offset for a given bootloader, which espflash can't
+/// read from the bootloader: the offset of the primary partition table entry,
+/// else 0x1000 below the first partition, the most common case.
+///
+/// `table` must be validated against a partition table offset, so that its
+/// partitions other than the primary entries start at 0x1000 or above.
+fn given_bootloader_partition_table_offset(table: &PartitionTable) -> u32 {
+    let partitions = table.partitions();
+    let table_entry = SubType::PartitionTable(PartitionTableType::Primary);
+    if let Some(entry) = partitions.iter().find(|p| p.subtype() == table_entry) {
+        return entry.offset();
+    }
+
+    let bootloader_entry = SubType::Bootloader(BootloaderType::Primary);
+    let first_offset = partitions
+        .iter()
+        .filter(|p| p.subtype() != bootloader_entry)
+        .map(|p| p.offset())
+        .min()
+        .expect("the partition table has an app partition");
+    first_offset - PARTITION_TABLE_SIZE
 }
 
 /// Whether the bundled bootloader does not find a partition table at `offset`
@@ -1371,6 +1386,73 @@ mod tests {
             partition_table_address(table, given, Some(0x8000)).unwrap(),
             0x8000
         );
+    }
+
+    #[test]
+    fn given_bootloader_gets_the_partition_table_at_its_primary_entry() {
+        // The primary bootloader entry is at the chip's boot address, which is
+        // 0x0 on the ESP32-C3 and 0x1000 on the ESP32
+        for chip in [Chip::Esp32, Chip::Esp32c3] {
+            let elf = std::fs::read(format!("tests/data/{chip}")).unwrap();
+            let flash_data = FlashData::new(
+                FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+                0,
+                None,
+                chip,
+                XtalFrequency::_40Mhz,
+            );
+            let bootloader = format!("resources/bootloaders/{chip}-bootloader.bin");
+            let image = IdfBootloaderFormat::new(
+                &elf,
+                &flash_data,
+                Some(Path::new("tests/data/partitions_primary_entries.csv")),
+                Some(Path::new(&bootloader)),
+                None,
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(
+                image.flash_segments().nth(1).unwrap().addr,
+                0x8000,
+                "{chip}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_bootloader_gets_a_binary_partition_table_at_its_primary_entry() {
+        let elf = std::fs::read("tests/data/esp32").unwrap();
+        let flash_data = FlashData::new(
+            FlashSettings::new(None, Some(FlashSize::_16Mb), None),
+            0,
+            None,
+            Chip::Esp32,
+            XtalFrequency::_40Mhz,
+        );
+        let csv =
+            "bootloader, 0x02, 0x00, , ,\ntable, 0x03, 0x00, , ,\nfactory, app, factory, , 1M,\n";
+        let mut layout = FlashLayout::default();
+        layout.partition_table_offset = 0x10000;
+        layout.primary_bootloader_offset = Some(0x1000);
+        let binary = PartitionTable::try_from_str(csv, &layout)
+            .unwrap()
+            .to_bin()
+            .unwrap();
+        let bootloader = std::fs::read(GIVEN_BOOTLOADER).unwrap();
+
+        let image = IdfBootloaderFormat::from_bytes(
+            &elf,
+            &flash_data,
+            Some(&binary),
+            Some(&bootloader),
+            None,
+            None,
+        )
+        .unwrap();
+
+        // 0x1000 below the factory partition at 0x20000 would be 0x1F000
+        assert_eq!(image.flash_segments().nth(1).unwrap().addr, 0x10000);
     }
 
     #[test]
