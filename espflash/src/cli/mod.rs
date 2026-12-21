@@ -316,7 +316,7 @@ pub struct MonitorArgs {
 #[non_exhaustive]
 pub struct MonitorConfigArgs {
     /// Baud rate at which to monitor the target device
-    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_u32)]
+    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_nonzero_u32)]
     pub monitor_baud: u32,
     /// ELF image to load the symbols from
     #[arg(long, value_name = "FILE")]
@@ -1555,6 +1555,22 @@ mod test {
         assert!(parse_u32("0xg").is_err());
         assert!(parse_u32("-123").is_err());
         assert!(parse_u32("12.34").is_err());
+    }
+
+    #[derive(Parser)]
+    struct MonitorBaudTestParser {
+        #[clap(flatten)]
+        args: MonitorConfigArgs,
+    }
+
+    #[test]
+    fn test_monitor_baud_rejects_zero() {
+        for baud in ["0", "0x0"] {
+            let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", baud]);
+            assert!(args.is_err());
+        }
+        let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
+        assert_eq!(args.monitor_baud, 115_200);
     }
 
     #[test]
