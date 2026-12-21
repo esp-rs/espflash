@@ -32,11 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 - With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
-- `cli::monitor::monitor` resets the device before monitoring unless `MonitorConfigArgs::no_reset` is set, also in interactive mode. `cli::skip_monitor_reset_after_flash` takes whether the monitor is non-interactive, and skips that reset in interactive mode
+- `cli::monitor::monitor` resets the device before monitoring unless `MonitorConfigArgs::no_reset` is set, also in interactive mode. `cli::skip_monitor_reset_after_flash` takes whether the monitor is non-interactive, and skips that reset in interactive mode (#1194)
 
 ### Fixed
 
-- `monitor` resets the device into its application after connecting also without `--non-interactive`. The device used to stay in the bootloader that connecting resets it into, and the monitor showed nothing until CTRL+R was pressed. `--no-reset` now applies to an interactive `monitor` too, and `monitor --no-reset` warns that the device stays in the bootloader
+- `monitor` resets the device into its application after connecting also without `--non-interactive`. The device used to stay in the bootloader that connecting resets it into, and the monitor showed nothing until CTRL+R was pressed. `--no-reset` now applies to an interactive `monitor` too, and `monitor --no-reset` warns that the device stays in the bootloader (#1194)
 - `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
 - When an ELF has no debug information for an address, the monitor no longer names it after a mapping symbol (`$x`, `$d`), an assembler-local label (`.L0`), a section or a file symbol, or after the function that ends just before it (#1190)
 - `flash --ram` pads every RAM segment to a multiple of 4 bytes, like esptool. A segment of another length failed to load on the ESP32-S3, and with the stub also on other chips when its last block was shorter than 4 bytes (#1171)
