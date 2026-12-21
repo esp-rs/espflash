@@ -120,6 +120,11 @@ impl FlashFrequency {
             })
         }
     }
+
+    /// The name of the frequency on the command line, such as `80mhz`
+    pub(crate) fn cli_name(self) -> String {
+        self.to_string().trim_start_matches('_').to_lowercase()
+    }
 }
 
 /// Supported flash modes

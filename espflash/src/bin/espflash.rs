@@ -263,6 +263,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_args.erase_parts,
         &args.flash_args.erase_data_parts,
     )?;
+    check_flash_frequency(args.connect_args.chip, &args.flash_config_args, config)?;
 
     let mut flasher = connect(
         &args.connect_args,

@@ -1516,6 +1516,25 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
 }
 
 /// Check that no ESP-IDF specific arguments are given for other formats
+/// Checks the flash frequency against the chip given with `--chip`
+///
+/// Without `--chip`, the frequency is checked once the chip is detected. With
+/// it, an unsupported frequency fails before the device is reset.
+pub fn check_flash_frequency(
+    chip: Option<Chip>,
+    flash_config_args: &FlashConfigArgs,
+    config: &Config,
+) -> Result<()> {
+    let frequency = flash_config_args
+        .flash_freq
+        .or(config.project_config.flash.freq);
+    if let (Some(chip), Some(frequency)) = (chip, frequency) {
+        frequency.encode_flash_frequency(chip)?;
+    }
+
+    Ok(())
+}
+
 pub fn check_idf_args(
     format: ImageFormatKind,
     idf_format_args: &IdfFormatArgs,

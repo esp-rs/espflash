@@ -20,6 +20,21 @@ use crate::{
     target::Chip,
 };
 
+/// The flash frequencies `chip` supports, by their CLI names, lowest first
+fn supported_flash_frequencies(chip: &Chip) -> String {
+    let mut frequencies = chip
+        .flash_frequency_encodings()
+        .into_keys()
+        .collect::<Vec<_>>();
+    frequencies.sort_by_key(|frequency| *frequency as u8);
+
+    frequencies
+        .iter()
+        .map(|frequency| frequency.cli_name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 // A type alias for a dynamic error that can be used in the library.
 // https://d34dl0ck.me/rust-bites-designing-error-types-in-rust-libraries/index.html
 type CoreError = Box<dyn core::error::Error + Send + Sync>;
@@ -222,7 +237,11 @@ pub enum Error {
     UnsupportedFlash(u8),
 
     /// Flash frequency not supported by chip
-    #[error("The specified flash frequency '{frequency}' is not supported by the {chip}")]
+    #[error(
+        "The flash frequency '{}' is not supported by the {chip}, supported: {}",
+        .frequency.cli_name(),
+        supported_flash_frequencies(.chip)
+    )]
     #[diagnostic(code(espflash::unsupported_flash_frequency))]
     UnsupportedFlashFrequency {
         /// Chip
@@ -902,5 +921,29 @@ where
         ErrorKind::TimedOut => ConnectionError::Timeout(TimedOutCommand::default()),
         ErrorKind::NotFound => ConnectionError::DeviceNotFound,
         _ => ConnectionError::Serial(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_flash_frequency_lists_the_supported_ones() {
+        let error = FlashFrequency::_48Mhz
+            .encode_flash_frequency(Chip::Esp32s3)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The flash frequency '48mhz' is not supported by the esp32s3, supported: 20mhz, 26mhz, 40mhz, 80mhz"
+        );
+
+        let error = FlashFrequency::_80Mhz
+            .encode_flash_frequency(Chip::Esp32h2)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The flash frequency '80mhz' is not supported by the esp32h2, supported: 12mhz, 16mhz, 24mhz, 48mhz"
+        );
     }
 }
