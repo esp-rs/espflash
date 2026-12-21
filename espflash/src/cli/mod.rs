@@ -221,8 +221,10 @@ pub struct ReadFlashArgs {
     pub address: u32,
     /// Size of each individual packet of data
     ///
-    /// Defaults to 0x1000 (FLASH_SECTOR_SIZE)
-    #[arg(long, default_value = "0x1000", value_parser = parse_nonzero_u32)]
+    /// Defaults to 0x1000 (FLASH_SECTOR_SIZE), which is also the largest block
+    /// the flash stub accepts. Without the stub, the ROM always sends 64-byte
+    /// blocks and this has no effect.
+    #[arg(long, default_value = "0x1000", value_parser = parse_read_block_size)]
     pub block_size: u32,
     /// Connection configuration
     #[clap(flatten)]
@@ -233,6 +235,8 @@ pub struct ReadFlashArgs {
     /// File name to save the read data to
     pub file: PathBuf,
     /// Maximum number of un-acked packets
+    ///
+    /// Has no effect without the flash stub.
     #[arg(long, default_value = "64", value_parser = parse_u32)]
     pub max_in_flight: u32,
 }
@@ -425,6 +429,18 @@ fn parse_nonzero_u32(input: &str) -> Result<u32, String> {
         Ok(0) => Err("must not be 0".to_owned()),
         result => result.map_err(|e| e.to_string()),
     }
+}
+
+/// The flash stub rejects `READ_FLASH` blocks larger than one sector with a
+/// bare `Other (0x0)` error, so refuse them before connecting.
+fn parse_read_block_size(input: &str) -> Result<u32, String> {
+    let size = parse_nonzero_u32(input)?;
+    if size > FLASH_SECTOR_SIZE as u32 {
+        return Err(format!(
+            "must be at most {FLASH_SECTOR_SIZE:#x}, the largest block the flash stub reads"
+        ));
+    }
+    Ok(size)
 }
 
 /// Parses an integer, in base-10 or hexadecimal format, into a [u32]
@@ -1135,6 +1151,11 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
             args.file,
         )?;
     } else {
+        if args.block_size != FLASH_SECTOR_SIZE as u32 || args.max_in_flight != 64 {
+            warn!(
+                "`--block-size` and `--max-in-flight` have no effect without the flash stub, the ROM always sends 64-byte blocks"
+            );
+        }
         flasher.read_flash_rom(
             args.address,
             args.size,
@@ -1684,6 +1705,34 @@ mod test {
         }
         let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
         assert_eq!(args.monitor_baud, 115_200);
+    }
+
+    #[derive(Parser)]
+    struct ReadFlashTestParser {
+        #[clap(flatten)]
+        args: ReadFlashArgs,
+    }
+
+    #[test]
+    fn test_read_flash_block_size_limit() {
+        let parse = |block_size: &str| {
+            ReadFlashTestParser::try_parse_from([
+                "read-flash",
+                "--block-size",
+                block_size,
+                "0",
+                "0x1000",
+                "out.bin",
+            ])
+        };
+        for block_size in ["0", "0x1001", "0x2000", "65536"] {
+            assert!(parse(block_size).is_err(), "{block_size} was accepted");
+        }
+        for (block_size, expected) in [("1", 1), ("0x800", 0x800), ("0x1000", 0x1000)] {
+            assert_eq!(parse(block_size).unwrap().args.block_size, expected);
+        }
+        let args = ReadFlashTestParser::parse_from(["read-flash", "0", "0x1000", "out.bin"]).args;
+        assert_eq!(args.block_size, 0x1000);
     }
 
     #[test]
