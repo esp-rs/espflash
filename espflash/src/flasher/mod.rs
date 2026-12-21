@@ -1686,7 +1686,10 @@ impl From<Flasher> for Port {
 
 #[cfg(all(test, unix, feature = "serialport"))]
 mod tests {
-    use std::{io::Read, thread};
+    use std::{
+        io::{Read, Write},
+        thread,
+    };
 
     use serialport::{SerialPort, UsbPortInfo};
 
