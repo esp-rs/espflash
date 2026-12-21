@@ -1532,7 +1532,7 @@ mod test {
     }
 
     #[derive(Parser)]
-    struct MonitorConfigTestParser {
+    struct MonitorBaudTestParser {
         #[clap(flatten)]
         args: MonitorConfigArgs,
     }
@@ -1545,9 +1545,9 @@ mod test {
         assert!(parse_baud_rate("0x0").is_err());
         assert!(parse_baud_rate("fast").is_err());
 
-        let args = MonitorConfigTestParser::try_parse_from(["monitor", "-r", "0"]);
+        let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", "0"]);
         assert!(args.is_err());
-        let args = MonitorConfigTestParser::parse_from(["monitor"]).args;
+        let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
         assert_eq!(args.monitor_baud, 115_200);
     }
 
