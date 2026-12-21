@@ -316,7 +316,7 @@ pub struct MonitorArgs {
 #[non_exhaustive]
 pub struct MonitorConfigArgs {
     /// Baud rate at which to monitor the target device
-    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_baud_rate)]
+    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_nonzero_u32)]
     pub monitor_baud: u32,
     /// ELF image to load the symbols from
     #[arg(long, value_name = "FILE")]
@@ -437,15 +437,6 @@ pub fn parse_u32(input: &str) -> Result<u32, ParseIntError> {
     };
 
     u32::from_str_radix(s, radix)
-}
-
-/// Parses a baud rate like [parse_u32], rejecting 0
-pub fn parse_baud_rate(input: &str) -> Result<u32, String> {
-    match parse_u32(input) {
-        Ok(0) => Err("the baud rate must be greater than 0".to_string()),
-        Ok(baud) => Ok(baud),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 /// Select a serial port and establish a connection with a target device
@@ -1572,14 +1563,10 @@ mod test {
 
     #[test]
     fn test_monitor_baud_rejects_zero() {
-        assert_eq!(parse_baud_rate("115_200"), Ok(115_200));
-        assert_eq!(parse_baud_rate("0x1c200"), Ok(115_200));
-        assert!(parse_baud_rate("0").is_err());
-        assert!(parse_baud_rate("0x0").is_err());
-        assert!(parse_baud_rate("fast").is_err());
-
-        let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", "0"]);
-        assert!(args.is_err());
+        for baud in ["0", "0x0"] {
+            let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", baud]);
+            assert!(args.is_err());
+        }
         let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
         assert_eq!(args.monitor_baud, 115_200);
     }
