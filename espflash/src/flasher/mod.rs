@@ -4,11 +4,9 @@
 //! application to a target device. It additionally provides some operations to
 //! read information from the target device.
 
-#[cfg(feature = "serialport")]
-use std::fs::OpenOptions;
 use std::str::FromStr;
 #[cfg(feature = "serialport")]
-use std::{borrow::Cow, io::Write, path::PathBuf, thread::sleep, time::Duration};
+use std::{borrow::Cow, path::PathBuf, thread::sleep, time::Duration};
 
 #[cfg(feature = "serialport")]
 use log::{debug, info, warn};
@@ -1495,12 +1493,6 @@ impl Flasher {
 
         let mut data: Vec<u8> = Vec::new();
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
-
         while data.len() < size as usize {
             let block_len = std::cmp::min(BLOCK_LEN, size as usize - data.len());
             let block_offset = offset + data.len() as u32;
@@ -1526,7 +1518,8 @@ impl Flasher {
             data.append(&mut payload[..block_len].to_vec());
         }
 
-        file.write_all(&data)?;
+        std::fs::write(&file_path, &data)
+            .map_err(|e| Error::FileOpenError(file_path.display().to_string(), e))?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1549,12 +1542,6 @@ impl Flasher {
         self.check_flash_region(offset, size)?;
 
         let mut data = Vec::new();
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
 
         self.connection
             .with_timeout(CommandType::ReadFlash.timeout(), |connection| {
@@ -1606,7 +1593,8 @@ impl Flasher {
             return Err(Error::DigestMismatch(digest, checksum_md5.to_vec()));
         }
 
-        file.write_all(&data)?;
+        std::fs::write(&file_path, &data)
+            .map_err(|e| Error::FileOpenError(file_path.display().to_string(), e))?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1698,7 +1686,10 @@ impl From<Flasher> for Port {
 
 #[cfg(all(test, unix, feature = "serialport"))]
 mod tests {
-    use std::{io::Read, thread};
+    use std::{
+        io::{Read, Write},
+        thread,
+    };
 
     use serialport::{SerialPort, UsbPortInfo};
 

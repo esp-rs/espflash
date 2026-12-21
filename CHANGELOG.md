@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
 - When an ELF has no debug information for an address, the monitor no longer names it after a mapping symbol (`$x`, `$d`), an assembler-local label (`.L0`), a section or a file symbol, or after the function that ends just before it (#1190)
 - `flash --ram` pads every RAM segment to a multiple of 4 bytes, like esptool. A segment of another length failed to load on the ESP32-S3, and with the stub also on other chips when its last block was shorter than 4 bytes (#1171)
 - `flash --ram` sets the baud rate back to 115,200 before starting the image, so a RAM application that keeps the UART configuration prints at the monitor's baud rate instead of the flashing one. The monitor no longer switches a 26 MHz ESP32-C2 to 74,880 baud after `flash --ram`, which does not reset the chip (#1168)
