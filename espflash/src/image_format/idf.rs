@@ -1707,36 +1707,52 @@ mod tests {
         }
     }
 
+    /// The chip, crystal frequency and revision of each bundled bootloader,
+    /// and the start of its file name
+    const BUNDLED_BOOTLOADERS: [(Chip, XtalFrequency, u16, &str); 18] = [
+        (Chip::Esp32, XtalFrequency::_26Mhz, 0, "esp32_26"),
+        (Chip::Esp32, XtalFrequency::_40Mhz, 0, "esp32"),
+        (Chip::Esp32c2, XtalFrequency::_26Mhz, 0, "esp32c2_26"),
+        (Chip::Esp32c2, XtalFrequency::_40Mhz, 0, "esp32c2"),
+        (Chip::Esp32c3, XtalFrequency::_40Mhz, 0, "esp32c3"),
+        (Chip::Esp32c5, XtalFrequency::_40Mhz, 0, "esp32c5"),
+        (Chip::Esp32c5, XtalFrequency::_48Mhz, 0, "esp32c5"),
+        (Chip::Esp32c6, XtalFrequency::_40Mhz, 0, "esp32c6"),
+        (Chip::Esp32c61, XtalFrequency::_40Mhz, 0, "esp32c61"),
+        (Chip::Esp32h2, XtalFrequency::_32Mhz, 0, "esp32h2"),
+        (Chip::Esp32h21, XtalFrequency::_32Mhz, 0, "esp32h21"),
+        (Chip::Esp32h4, XtalFrequency::_32Mhz, 1, "esp32h4-v0.0"),
+        (Chip::Esp32h4, XtalFrequency::_32Mhz, 2, "esp32h4-v0.2"),
+        (Chip::Esp32p4, XtalFrequency::_40Mhz, 0, "esp32p4-v0"),
+        (Chip::Esp32p4, XtalFrequency::_40Mhz, 300, "esp32p4-v3"),
+        (Chip::Esp32s2, XtalFrequency::_40Mhz, 0, "esp32s2"),
+        (Chip::Esp32s3, XtalFrequency::_40Mhz, 0, "esp32s3"),
+        (Chip::Esp32s31, XtalFrequency::_40Mhz, 0, "esp32s31"),
+    ];
+
     #[test]
     fn each_chip_crystal_and_revision_gets_its_own_bootloaders() {
-        let arms = [
-            (Chip::Esp32, XtalFrequency::_26Mhz, 0, "esp32_26"),
-            (Chip::Esp32, XtalFrequency::_40Mhz, 0, "esp32"),
-            (Chip::Esp32c2, XtalFrequency::_26Mhz, 0, "esp32c2_26"),
-            (Chip::Esp32c2, XtalFrequency::_40Mhz, 0, "esp32c2"),
-            (Chip::Esp32c3, XtalFrequency::_40Mhz, 0, "esp32c3"),
-            (Chip::Esp32c5, XtalFrequency::_40Mhz, 0, "esp32c5"),
-            (Chip::Esp32c5, XtalFrequency::_48Mhz, 0, "esp32c5"),
-            (Chip::Esp32c6, XtalFrequency::_40Mhz, 0, "esp32c6"),
-            (Chip::Esp32c61, XtalFrequency::_40Mhz, 0, "esp32c61"),
-            (Chip::Esp32h2, XtalFrequency::_32Mhz, 0, "esp32h2"),
-            (Chip::Esp32h21, XtalFrequency::_32Mhz, 0, "esp32h21"),
-            (Chip::Esp32h4, XtalFrequency::_32Mhz, 1, "esp32h4-v0.0"),
-            (Chip::Esp32h4, XtalFrequency::_32Mhz, 2, "esp32h4-v0.2"),
-            (Chip::Esp32p4, XtalFrequency::_40Mhz, 0, "esp32p4-v0"),
-            (Chip::Esp32p4, XtalFrequency::_40Mhz, 300, "esp32p4-v3"),
-            (Chip::Esp32s2, XtalFrequency::_40Mhz, 0, "esp32s2"),
-            (Chip::Esp32s3, XtalFrequency::_40Mhz, 0, "esp32s3"),
-            (Chip::Esp32s31, XtalFrequency::_40Mhz, 0, "esp32s31"),
-        ];
-
-        for (chip, xtal, revision, name) in arms {
+        for (chip, xtal, revision, name) in BUNDLED_BOOTLOADERS {
             let bundled = default_bootloaders(chip, xtal, Some(revision), 0).unwrap();
             let file =
                 |suffix| std::fs::read(format!("resources/bootloaders/{name}{suffix}")).unwrap();
 
             assert_eq!(bundled.dio, file("-bootloader.bin"), "{name}");
             assert_eq!(bundled.qio, file("-qio-bootloader.bin"), "{name}");
+        }
+    }
+
+    #[test]
+    fn bundled_bootloaders_end_before_the_partition_table() {
+        for (chip, xtal, revision, name) in BUNDLED_BOOTLOADERS {
+            let bundled = default_bootloaders(chip, xtal, Some(revision), 0).unwrap();
+            for bootloader in [bundled.dio, bundled.qio] {
+                let end = chip.boot_address() as usize + bootloader.len();
+                assert!(
+                    end <= BUNDLED_PARTITION_TABLE_OFFSET as usize,
+                    "{name}: {end:#x}"
+                );
+            }
         }
     }
 
