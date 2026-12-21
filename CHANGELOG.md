@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 - Update `esp-idf-part` to 0.7, which parses and validates partition tables like `gen_esp32part.py` of ESP-IDF. Its types are part of the public API, e.g. in `cli::parse_partition_table` and `IdfBootloaderFormat::partition_table` (#1165)
 - With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
+- `cargo espflash flash` and `save-image` report a target not supported error after building instead of before (#1197)
 
 ### Fixed
 
@@ -84,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A flash stub that is still running, e.g. after `--after no-reset-no-stub`, is detected when connecting and used like esptool does, also with `--no-stub`. espflash used to upload the stub again, and with `--no-stub` failed with "expected response of at least 20 bytes, received 18 bytes" (#1129)
 - With `--non-interactive` and no port given, the only port that matches a known dev board or a configured USB device is used, as without `--non-interactive`. It used to fail whenever more than one port was detected. Without such a port, it fails instead of asking to confirm a single unknown port (#1129)
 - The hard reset after an operation resets the chip over a UART port also when it was not reset before, e.g. with `--before no-reset`. With DTR still asserted from opening the port, pulsing RTS did not reset the chip, which stayed in the bootloader (#1129)
-- `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting to the device instead of failing after the device is already reset to the bootloader (#1133)
+- `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting, instead of resetting the device into the bootloader and then failing (#1197)
+- `cargo espflash flash` builds the project and checks the image and the arguments before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 
 ### Removed
 
