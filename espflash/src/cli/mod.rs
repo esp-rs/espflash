@@ -1061,8 +1061,41 @@ fn erase_partition(flasher: &mut Flasher, part: &Partition) -> Result<()> {
     Ok(flasher.erase_region(offset, size)?)
 }
 
+/// Returns an error if a file cannot be written at `path` because `path` is a
+/// directory or its directory does not exist.
+fn check_output_file(path: &Path) -> Result<(), Error> {
+    let error = |kind, message: &str| {
+        Error::FileOpenError(
+            path.display().to_string(),
+            std::io::Error::new(kind, message),
+        )
+    };
+
+    if path.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::IsADirectory,
+            "the path is a directory",
+        ));
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if !dir.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::NotFound,
+            "the directory does not exist",
+        ));
+    }
+
+    Ok(())
+}
+
 /// Read flash content and write it to a file
 pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
+    // Check the output path before the device is reset into its bootloader.
+    check_output_file(&args.file)?;
+
     let mut flasher = connect(&args.connect_args, config, false, false)?;
     print_board_info(&mut flasher)?;
 
@@ -1688,5 +1721,15 @@ mod test {
             assert_eq!(error.code().map(|c| c.to_string()).as_deref(), Some(code));
             assert!(error.help().is_some(), "{code} has no help");
         }
+    }
+
+    #[test]
+    fn check_output_file_rejects_missing_directories_and_directories() {
+        let dir = std::env::temp_dir();
+
+        assert!(check_output_file(&dir.join("espflash-no-such-dir").join("out.bin")).is_err());
+        assert!(check_output_file(&dir).is_err());
+        assert!(check_output_file(&dir.join("out.bin")).is_ok());
+        assert!(check_output_file(Path::new("out.bin")).is_ok());
     }
 }
