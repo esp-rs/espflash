@@ -390,6 +390,60 @@ impl Chip {
         }
     }
 
+    /// Restores sticky PCR clocks that survive `USB_UART_CHIP_RESET` on
+    /// ESP32-H21.
+    ///
+    /// Without this, the 2nd-stage bootloader sees the CPU still on BBPLL and
+    /// powers down the BBPLL (which also clocks USB-Serial/JTAG), hangs in SHA
+    /// if crypto clock != XTAL, or ROM hangs without UART0 SCLK / SPI2 clocks.
+    /// 
+    /// TODO: Revisit if we need this when ECO3 is out
+    #[cfg(feature = "serialport")]
+    pub(crate) fn restore_clocks_before_reset(&self, connection: &mut Connection) {
+        if *self != Chip::Esp32h21 {
+            return;
+        }
+
+        const PCR_UART0_SCLK_CONF: u32 = 0x6009_6004;
+        const PCR_UART0_SCLK_EN: u32 = 1 << 22;
+        const PCR_SPI2_CONF: u32 = 0x6009_60BC;
+        const PCR_SPI2_CLK_EN: u32 = 1 << 0;
+        const PCR_SPI2_CLKM_CONF: u32 = 0x6009_60C0;
+        const PCR_SPI2_CLKM_EN: u32 = 1 << 22;
+        const PCR_SYSCLK_CONF: u32 = 0x6009_610C;
+        const PCR_SOC_CLK_SEL: u32 = 0b11 << 16;
+        const PCR_CPU_FREQ_CONF: u32 = 0x6009_6114;
+        const PCR_CPU_DIV_NUM: u32 = 0xFF;
+        const PCR_AHB_FREQ_CONF: u32 = 0x6009_6118;
+        const PCR_AHB_DIV_NUM: u32 = 0xFF;
+        const PCR_SEC_CONF: u32 = 0x6009_613C;
+        const PCR_SEC_CLK_SEL: u32 = 0b11;
+        const PCR_BUS_CLK_UPDATE: u32 = 0x6009_6148;
+        const PCR_BUS_CLOCK_UPDATE: u32 = 1 << 0;
+
+        let writes = [
+            (PCR_UART0_SCLK_CONF, PCR_UART0_SCLK_EN, PCR_UART0_SCLK_EN),
+            (PCR_SEC_CONF, 0, PCR_SEC_CLK_SEL),
+            (PCR_SPI2_CONF, PCR_SPI2_CLK_EN, PCR_SPI2_CLK_EN),
+            (PCR_SPI2_CLKM_CONF, PCR_SPI2_CLKM_EN, PCR_SPI2_CLKM_EN),
+            (PCR_SYSCLK_CONF, 0, PCR_SOC_CLK_SEL),
+            (PCR_CPU_FREQ_CONF, 0, PCR_CPU_DIV_NUM),
+            (PCR_AHB_FREQ_CONF, 0, PCR_AHB_DIV_NUM),
+            (
+                PCR_BUS_CLK_UPDATE,
+                PCR_BUS_CLOCK_UPDATE,
+                PCR_BUS_CLOCK_UPDATE,
+            ),
+        ];
+
+        for (reg, val, mask) in writes {
+            if let Err(e) = connection.write_reg(reg, val, Some(mask)) {
+                log::debug!("Could not restore PCR register {reg:#x} before reset: {e}");
+                break;
+            }
+        }
+    }
+
     /// Perform RTC WDT reset
     #[cfg(feature = "serialport")]
     pub fn rtc_wdt_reset(&self, connection: &mut Connection) -> Result<(), Error> {
