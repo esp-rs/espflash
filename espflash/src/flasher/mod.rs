@@ -220,7 +220,7 @@ impl FlashSize {
             _64Mb => 6,
             _128Mb => 7,
             _256Mb => 8,
-            _ => return Err(Error::UnsupportedFlash(self as u8)),
+            _ => return Err(Error::UnsupportedImageFlashSize(self)),
         };
 
         Ok(encoded)
@@ -1530,6 +1530,9 @@ impl Flasher {
     }
 
     /// Read the flash and write it to a file.
+    ///
+    /// Returns [Error::ReadBlockSizeTooLarge] if `block_size` is above 0x1000,
+    /// the largest block the flash stub accepts.
     pub fn read_flash(
         &mut self,
         offset: u32,
@@ -1539,6 +1542,7 @@ impl Flasher {
         file_path: PathBuf,
     ) -> Result<(), Error> {
         debug!("Reading 0x{size:x}B from 0x{offset:08x}");
+        check_read_block_size(block_size)?;
         self.check_flash_region(offset, size)?;
 
         let mut data = Vec::new();
@@ -1630,6 +1634,16 @@ impl Flasher {
     }
 }
 
+/// Checks that the flash stub accepts `block_size` for reading the flash. It
+/// answers a larger one with a bare `Other (0x0)` error.
+#[cfg(feature = "serialport")]
+fn check_read_block_size(block_size: u32) -> Result<(), Error> {
+    if block_size > FLASH_SECTOR_SIZE as u32 {
+        return Err(Error::ReadBlockSizeTooLarge(block_size));
+    }
+    Ok(())
+}
+
 /// Returns the size encoded in a flash chip ID, if it is a known one.
 #[cfg(feature = "serialport")]
 fn flash_size_from_id(flash_id: u32) -> Option<FlashSize> {
@@ -1684,6 +1698,27 @@ impl From<Flasher> for Port {
     }
 }
 
+#[cfg(all(test, feature = "serialport"))]
+mod read_flash_tests {
+    use super::*;
+
+    #[test]
+    fn read_block_size_is_limited_to_a_sector() {
+        for block_size in [1, 0x800, 0x1000] {
+            assert!(check_read_block_size(block_size).is_ok(), "{block_size:#x}");
+        }
+        for block_size in [0x1001, 0x2000, u32::MAX] {
+            assert!(
+                matches!(
+                    check_read_block_size(block_size),
+                    Err(Error::ReadBlockSizeTooLarge(size)) if size == block_size
+                ),
+                "{block_size:#x}"
+            );
+        }
+    }
+}
+
 #[cfg(all(test, unix, feature = "serialport"))]
 mod tests {
     use std::{
@@ -1695,6 +1730,16 @@ mod tests {
 
     use super::*;
     use crate::connection::reset::ResetAfterOperation;
+
+    #[test]
+    fn flash_sizes_below_1mb_have_their_own_error() {
+        for (size, name) in [(FlashSize::_256Kb, "256KB"), (FlashSize::_512Kb, "512KB")] {
+            let error = size.encode_flash_size().unwrap_err();
+            assert!(matches!(error, Error::UnsupportedImageFlashSize(s) if s == size));
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        assert_eq!(FlashSize::_1Mb.encode_flash_size().unwrap(), 0);
+    }
 
     /// Reads one SLIP frame from the device end of the port.
     fn read_frame(device: &mut Port) {
