@@ -20,8 +20,9 @@ use crate::{
     target::Chip,
 };
 
-/// The flash frequencies `chip` supports, by their CLI names, lowest first
-fn supported_flash_frequencies(chip: &Chip) -> String {
+/// Help for a flash frequency `chip` doesn't support: the ones it does, lowest
+/// first, by their CLI names, and how to write one in `espflash.toml`
+fn unsupported_flash_frequency_help(chip: &Chip) -> String {
     let mut frequencies = chip
         .flash_frequency_encodings()
         .into_keys()
@@ -251,7 +252,7 @@ pub enum Error {
     #[error("The flash frequency '{}' is not supported by the {chip}", .frequency.cli_name())]
     #[diagnostic(
         code(espflash::unsupported_flash_frequency),
-        help("{}", supported_flash_frequencies(chip))
+        help("{}", unsupported_flash_frequency_help(chip))
     )]
     UnsupportedFlashFrequency {
         /// Chip
