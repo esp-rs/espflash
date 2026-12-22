@@ -227,6 +227,13 @@ pub enum Error {
     #[diagnostic(code(espflash::unrecognized_flash))]
     UnsupportedFlash(u8),
 
+    /// Flash size that the header of an ESP-IDF image can't describe
+    #[error(
+        "A flash size of {0} can't be written to the image header, the smallest supported size is 1MB"
+    )]
+    #[diagnostic(code(espflash::unsupported_image_flash_size))]
+    UnsupportedImageFlashSize(FlashSize),
+
     /// Flash frequency not supported by chip
     #[error("The specified flash frequency '{frequency}' is not supported by the {chip}")]
     #[diagnostic(code(espflash::unsupported_flash_frequency))]

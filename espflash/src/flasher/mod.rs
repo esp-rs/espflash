@@ -220,7 +220,7 @@ impl FlashSize {
             _64Mb => 6,
             _128Mb => 7,
             _256Mb => 8,
-            _ => return Err(Error::UnsupportedFlash(self as u8)),
+            _ => return Err(Error::UnsupportedImageFlashSize(self)),
         };
 
         Ok(encoded)
@@ -1730,6 +1730,16 @@ mod tests {
 
     use super::*;
     use crate::connection::reset::ResetAfterOperation;
+
+    #[test]
+    fn flash_sizes_below_1mb_have_their_own_error() {
+        for (size, name) in [(FlashSize::_256Kb, "256KB"), (FlashSize::_512Kb, "512KB")] {
+            let error = size.encode_flash_size().unwrap_err();
+            assert!(matches!(error, Error::UnsupportedImageFlashSize(s) if s == size));
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        assert_eq!(FlashSize::_1Mb.encode_flash_size().unwrap(), 0);
+    }
 
     /// Reads one SLIP frame from the device end of the port.
     fn read_frame(device: &mut Port) {
