@@ -416,7 +416,7 @@ pub enum Error {
         /// Offset of the partition
         partition_offset: u32,
         /// End of the partition table
-        table_end: u32,
+        table_end: u64,
     },
 
     /// App descriptor not present in the binary
@@ -552,7 +552,18 @@ impl From<AppDescriptorError> for Error {
 
 impl From<esp_idf_part::Error> for Error {
     fn from(err: esp_idf_part::Error) -> Self {
-        Self::Partition(Box::new(err))
+        match err {
+            esp_idf_part::Error::PartitionBelowPartitionTable {
+                name,
+                offset,
+                table_end,
+            } => Self::PartitionBelowPartitionTable {
+                name,
+                partition_offset: offset,
+                table_end,
+            },
+            err => Self::Partition(Box::new(err)),
+        }
     }
 }
 
