@@ -90,6 +90,8 @@ rust-objcopy -O binary --gap-fill 0xff esp_hal_direct_boot_c6.elf esp_hal_direct
 ```
 and the same for `esp32s3` with the `xtensa-esp32s3-none-elf` target. These files are used in unit tests in espflash, and are not flashed as HIL tests.
 
+`macho_arm64.o` is the 32-byte header of an empty arm64 Mach-O object file: an object file which isn't an ELF, used in a unit test in espflash.
+
 The `esp32c6_direct_boot`, `esp32c6_direct_boot_usb`, `esp32s3_direct_boot` and `esp32s3_direct_boot_usb` elf files under this folder are a hello world booted directly by the ROM, using `esp-bootloader-direct-boot` from esp-hal at [`4baf05904d`](https://github.com/esp-rs/esp-hal/tree/4baf05904d43e0b145adcb8c8ef302c4e0bc4ec6), as it is not released yet. They are used in the direct-boot HIL test, and print `Hello from direct boot!` instead of `Hello world!`, so the test can tell them apart from the ESP-IDF firmware. The project is not generated, as `esp-generate` has no direct-boot option. `Cargo.toml`:
 ```toml
 [package]
