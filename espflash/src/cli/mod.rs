@@ -1521,12 +1521,15 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
 /// The paths come from the arguments or the config file, the same precedence
 /// as [make_image_format]. The partition table is parsed later, once the flash
 /// size is known.
+///
+/// `--ram` uses neither file, so nothing is checked.
 pub fn check_idf_files(
     format: ImageFormatKind,
+    ram: bool,
     idf_format_args: &IdfFormatArgs,
     config: &Config,
 ) -> Result<()> {
-    if format != ImageFormatKind::EspIdf {
+    if ram || format != ImageFormatKind::EspIdf {
         return Ok(());
     }
 
@@ -1728,9 +1731,11 @@ mod test {
             ..Default::default()
         };
         let check = |format, args: &IdfFormatArgs, config: &Config| {
-            check_idf_files(format, args, config).map_err(|e| match e.downcast_ref::<Error>() {
-                Some(Error::FileOpenError(path, _)) => path.clone(),
-                _ => panic!("unexpected error: {e}"),
+            check_idf_files(format, false, args, config).map_err(|e| {
+                match e.downcast_ref::<Error>() {
+                    Some(Error::FileOpenError(path, _)) => path.clone(),
+                    _ => panic!("unexpected error: {e}"),
+                }
             })
         };
         let config = Config::default();
@@ -1766,6 +1771,10 @@ mod test {
             check(EspIdf, &IdfFormatArgs::default(), &from_config),
             Err("tests/data/missing.csv".to_owned())
         );
+
+        // `--ram` doesn't use the files
+        assert!(check_idf_files(EspIdf, true, &table, &config).is_ok());
+        assert!(check_idf_files(EspIdf, true, &IdfFormatArgs::default(), &from_config).is_ok());
     }
 
     #[test]
