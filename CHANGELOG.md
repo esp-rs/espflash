@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)
 - `write-bin --monitor` uses the ELF given with `--elf` to resolve addresses, instead of ignoring it, and checks that it matches the connected chip. `flash --monitor` warns that `--elf` is ignored, as the monitor uses the flashed image (#1192)
 - `--monitor-baud 0` (and `MONITOR_BAUD=0`) is rejected when parsing the arguments, instead of opening a monitor that prints garbage (#1193)
 - `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
