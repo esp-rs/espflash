@@ -1565,10 +1565,11 @@ pub fn check_idf_args(
     Ok(())
 }
 
+/// Checks that the file is a valid 32-bit ELF image.
 pub fn check_is_elf(data: &[u8], image: &Path) -> Result<(), Error> {
     ElfFile32::<Endianness>::parse(data)
         .map(|_| ())
-        .map_err(|_| Error::NotAnElf(image.to_path_buf()))
+        .map_err(|e| Error::NotAnElf(image.to_path_buf(), e.into()))
 }
 
 mod test {
@@ -1803,21 +1804,21 @@ mod test {
         // Valid header, but the rest is truncated
         assert!(matches!(
             check_is_elf(&data[..100], elf),
-            Err(Error::NotAnElf(_))
+            Err(Error::NotAnElf(_, _))
         ));
 
         // 64-bit ELF
         let elf64 = Path::new("tests/data/x86_64_linux.elf");
         assert!(matches!(
             check_is_elf(&fs::read(elf64).unwrap(), elf64),
-            Err(Error::NotAnElf(_))
+            Err(Error::NotAnElf(_, _))
         ));
 
         // Not an ELF
         let img = Path::new("tests/data/esp_hal_direct_boot_s3.img");
         assert!(matches!(
             check_is_elf(&fs::read(img).unwrap(), img),
-            Err(Error::NotAnElf(_))
+            Err(Error::NotAnElf(_, _))
         ));
     }
 

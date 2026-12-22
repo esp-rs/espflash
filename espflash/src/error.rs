@@ -281,13 +281,13 @@ pub enum Error {
     )]
     InvalidElf(#[source] CoreError),
 
-    /// Provided file is not an ELF file
-    #[error("{0} is not an ELF file")]
+    /// Provided file is not a valid 32-bit ELF file
+    #[error("{0} is not a valid 32-bit ELF file")]
     #[diagnostic(
         code(espflash::not_an_elf),
-        help("Use `write-bin` to write a raw binary to flash")
+        help("If this is a raw binary, use `write-bin` to write it to flash")
     )]
-    NotAnElf(PathBuf),
+    NotAnElf(PathBuf, #[source] CoreError),
 
     /// Supplied ELF image contains an invalid application descriptor
     #[error("Supplied ELF image contains an invalid application descriptor")]
