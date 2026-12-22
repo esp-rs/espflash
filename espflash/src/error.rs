@@ -202,6 +202,12 @@ pub enum Error {
     )]
     NoSerial,
 
+    /// The block size to read the flash with is larger than the flash stub
+    /// accepts
+    #[error("The read block size {0:#x} is too large, the flash stub accepts at most 0x1000")]
+    #[diagnostic(code(espflash::read_flash::block_size_too_large))]
+    ReadBlockSizeTooLarge(u32),
+
     /// Read more bytes than expected
     #[error("Read more bytes than expected")]
     #[diagnostic(code(espflash::read_flash::read_more_than_expected))]
@@ -247,6 +253,13 @@ pub enum Error {
     #[error("Flash chip not supported, unrecognized flash ID: {0:#x}")]
     #[diagnostic(code(espflash::unrecognized_flash))]
     UnsupportedFlash(u8),
+
+    /// Flash size that the header of an ESP-IDF image can't describe
+    #[error(
+        "A flash size of {0} can't be written to the image header, the smallest supported size is 1MB"
+    )]
+    #[diagnostic(code(espflash::unsupported_image_flash_size))]
+    UnsupportedImageFlashSize(FlashSize),
 
     /// Flash frequency not supported by chip
     #[error("The flash frequency '{}' is not supported by the {chip}", .frequency.cli_name())]

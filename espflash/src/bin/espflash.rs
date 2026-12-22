@@ -270,6 +270,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_config_args,
         config,
     )?;
+    check_image_flash_size(format, args.flash_args.ram, &args.flash_config_args, config)?;
 
     let mut flasher = connect(
         &args.connect_args,
