@@ -1530,6 +1530,9 @@ impl Flasher {
     }
 
     /// Read the flash and write it to a file.
+    ///
+    /// Returns [Error::ReadBlockSizeTooLarge] if `block_size` is above 0x1000,
+    /// the largest block the flash stub accepts.
     pub fn read_flash(
         &mut self,
         offset: u32,
@@ -1539,6 +1542,7 @@ impl Flasher {
         file_path: PathBuf,
     ) -> Result<(), Error> {
         debug!("Reading 0x{size:x}B from 0x{offset:08x}");
+        check_read_block_size(block_size)?;
         self.check_flash_region(offset, size)?;
 
         let mut data = Vec::new();
@@ -1630,6 +1634,16 @@ impl Flasher {
     }
 }
 
+/// Checks that the flash stub accepts `block_size` for reading the flash. It
+/// answers a larger one with a bare `Other (0x0)` error.
+#[cfg(feature = "serialport")]
+fn check_read_block_size(block_size: u32) -> Result<(), Error> {
+    if block_size > FLASH_SECTOR_SIZE as u32 {
+        return Err(Error::ReadBlockSizeTooLarge(block_size));
+    }
+    Ok(())
+}
+
 /// Returns the size encoded in a flash chip ID, if it is a known one.
 #[cfg(feature = "serialport")]
 fn flash_size_from_id(flash_id: u32) -> Option<FlashSize> {
@@ -1681,6 +1695,27 @@ impl From<Flasher> for Port {
         // Enables `monitor(flasher.into(), …)`
         let connection: Connection = flasher.into();
         connection.into()
+    }
+}
+
+#[cfg(all(test, feature = "serialport"))]
+mod read_flash_tests {
+    use super::*;
+
+    #[test]
+    fn read_block_size_is_limited_to_a_sector() {
+        for block_size in [1, 0x800, 0x1000] {
+            assert!(check_read_block_size(block_size).is_ok(), "{block_size:#x}");
+        }
+        for block_size in [0x1001, 0x2000, u32::MAX] {
+            assert!(
+                matches!(
+                    check_read_block_size(block_size),
+                    Err(Error::ReadBlockSizeTooLarge(size)) if size == block_size
+                ),
+                "{block_size:#x}"
+            );
+        }
     }
 }
 

@@ -236,7 +236,8 @@ pub struct ReadFlashArgs {
     pub file: PathBuf,
     /// Maximum number of un-acked packets
     ///
-    /// Has no effect without the flash stub.
+    /// Has no effect: the flash stub always waits for each packet to be
+    /// acknowledged, and the ROM ignores the value.
     #[arg(long, default_value = "64", value_parser = parse_u32)]
     pub max_in_flight: u32,
 }
@@ -437,7 +438,7 @@ fn parse_read_block_size(input: &str) -> Result<u32, String> {
     let size = parse_nonzero_u32(input)?;
     if size > FLASH_SECTOR_SIZE as u32 {
         return Err(format!(
-            "must be at most {FLASH_SECTOR_SIZE:#x}, the largest block the flash stub reads"
+            "must be at most {FLASH_SECTOR_SIZE:#x}, the largest block the flash stub accepts"
         ));
     }
     Ok(size)
@@ -1151,9 +1152,9 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
             args.file,
         )?;
     } else {
-        if args.block_size != FLASH_SECTOR_SIZE as u32 || args.max_in_flight != 64 {
+        if args.block_size != FLASH_SECTOR_SIZE as u32 {
             warn!(
-                "`--block-size` and `--max-in-flight` have no effect without the flash stub, the ROM always sends 64-byte blocks"
+                "`--block-size` has no effect without the flash stub, the ROM always sends 64-byte blocks"
             );
         }
         flasher.read_flash_rom(

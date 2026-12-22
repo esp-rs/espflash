@@ -175,6 +175,12 @@ pub enum Error {
     )]
     NoSerial,
 
+    /// The block size to read the flash with is larger than the flash stub
+    /// accepts
+    #[error("The read block size {0:#x} is too large, the flash stub accepts at most 0x1000")]
+    #[diagnostic(code(espflash::read_flash::block_size_too_large))]
+    ReadBlockSizeTooLarge(u32),
+
     /// Read more bytes than expected
     #[error("Read more bytes than expected")]
     #[diagnostic(code(espflash::read_flash::read_more_than_expected))]
