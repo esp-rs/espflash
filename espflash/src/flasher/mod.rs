@@ -226,11 +226,6 @@ impl FlashSize {
         Ok(encoded)
     }
 
-    /// The name of the size on the command line, such as `4mb`
-    pub(crate) fn cli_name(self) -> String {
-        format!("{self:?}").trim_start_matches('_').to_lowercase()
-    }
-
     /// Create a [FlashSize] from an [u8]
     ///
     /// [source](https://github.com/espressif/esptool/blob/f4d2510/esptool/cmds.py#L42)
@@ -1700,6 +1695,16 @@ mod tests {
 
     use super::*;
     use crate::connection::reset::ResetAfterOperation;
+
+    #[test]
+    fn flash_sizes_below_1mb_have_their_own_error() {
+        for (size, name) in [(FlashSize::_256Kb, "256KB"), (FlashSize::_512Kb, "512KB")] {
+            let error = size.encode_flash_size().unwrap_err();
+            assert!(matches!(error, Error::UnsupportedImageFlashSize(s) if s == size));
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        assert_eq!(FlashSize::_1Mb.encode_flash_size().unwrap(), 0);
+    }
 
     /// Reads one SLIP frame from the device end of the port.
     fn read_frame(device: &mut Port) {

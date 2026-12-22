@@ -1517,11 +1517,18 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
 
 /// Checks that the header of an ESP-IDF image can describe the flash size
 /// from `--flash-size` or the config file, before connecting
+///
+/// An image loaded with `--ram` has no such header, so nothing is checked.
 pub fn check_image_flash_size(
     format: ImageFormatKind,
+    ram: bool,
     flash_config_args: &FlashConfigArgs,
     config: &Config,
 ) -> Result<()> {
+    if ram {
+        return Ok(());
+    }
+
     let size = flash_config_args
         .flash_size
         .or(config.project_config.flash.size);
@@ -1701,6 +1708,35 @@ mod test {
         }
         let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
         assert_eq!(args.monitor_baud, 115_200);
+    }
+
+    #[test]
+    fn test_check_image_flash_size() {
+        use ImageFormatKind::{DirectBoot, EspIdf};
+
+        let args = |flash_size| FlashConfigArgs {
+            flash_mode: None,
+            flash_freq: None,
+            flash_size,
+        };
+        let from_cli = args(Some(FlashSize::_256Kb));
+        let no_args = args(None);
+        let no_config = Config::default();
+        let mut from_config = Config::default();
+        from_config.project_config.flash.size = Some(FlashSize::_256Kb);
+
+        assert!(check_image_flash_size(EspIdf, false, &no_args, &no_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, false, &from_cli, &no_config).is_err());
+        assert!(check_image_flash_size(EspIdf, false, &no_args, &from_config).is_err());
+
+        // `--flash-size` takes precedence over the configuration file
+        let supported = args(Some(FlashSize::_4Mb));
+        assert!(check_image_flash_size(EspIdf, false, &supported, &from_config).is_ok());
+
+        // Direct boot images and `--ram` don't encode the size
+        assert!(check_image_flash_size(DirectBoot, false, &from_cli, &from_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, true, &from_cli, &no_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, true, &no_args, &from_config).is_ok());
     }
 
     #[test]

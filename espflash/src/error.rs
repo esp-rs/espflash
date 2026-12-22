@@ -223,8 +223,7 @@ pub enum Error {
 
     /// Flash size that the header of an ESP-IDF image can't describe
     #[error(
-        "A flash size of {} can't be written to the image header, the smallest supported size is 1mb",
-        .0.cli_name()
+        "A flash size of {0} can't be written to the image header, the smallest supported size is 1MB"
     )]
     #[diagnostic(code(espflash::unsupported_image_flash_size))]
     UnsupportedImageFlashSize(FlashSize),
@@ -910,25 +909,5 @@ where
         ErrorKind::TimedOut => ConnectionError::Timeout(TimedOutCommand::default()),
         ErrorKind::NotFound => ConnectionError::DeviceNotFound,
         _ => ConnectionError::Serial(err.into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flash_sizes_below_1mb_have_their_own_error() {
-        for (size, name) in [(FlashSize::_256Kb, "256kb"), (FlashSize::_512Kb, "512kb")] {
-            let error = size.encode_flash_size().unwrap_err();
-            assert!(matches!(error, Error::UnsupportedImageFlashSize(s) if s == size));
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "A flash size of {name} can't be written to the image header, the smallest supported size is 1mb"
-                )
-            );
-        }
-        assert_eq!(FlashSize::_1Mb.encode_flash_size().unwrap(), 0);
     }
 }
