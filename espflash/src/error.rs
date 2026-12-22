@@ -26,6 +26,7 @@ fn supported_flash_frequencies(chip: &Chip) -> String {
         .flash_frequency_encodings()
         .into_keys()
         .collect::<Vec<_>>();
+    // The variants are declared in ascending order
     frequencies.sort_by_key(|frequency| *frequency as u8);
 
     frequencies
@@ -237,12 +238,11 @@ pub enum Error {
     UnsupportedFlash(u8),
 
     /// Flash frequency not supported by chip
-    #[error(
-        "The flash frequency '{}' is not supported by the {chip}, supported: {}",
-        .frequency.cli_name(),
-        supported_flash_frequencies(.chip)
+    #[error("The flash frequency '{}' is not supported by the {chip}", .frequency.cli_name())]
+    #[diagnostic(
+        code(espflash::unsupported_flash_frequency),
+        help("The supported frequencies are: {}", supported_flash_frequencies(chip))
     )]
-    #[diagnostic(code(espflash::unsupported_flash_frequency))]
     UnsupportedFlashFrequency {
         /// Chip
         chip: Chip,
@@ -930,20 +930,34 @@ mod tests {
 
     #[test]
     fn unsupported_flash_frequency_lists_the_supported_ones() {
-        let error = FlashFrequency::_48Mhz
-            .encode_flash_frequency(Chip::Esp32s3)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "The flash frequency '48mhz' is not supported by the esp32s3, supported: 20mhz, 26mhz, 40mhz, 80mhz"
-        );
+        for (chip, frequency, message, help) in [
+            (
+                Chip::Esp32s3,
+                FlashFrequency::_48Mhz,
+                "The flash frequency '48mhz' is not supported by the esp32s3",
+                "The supported frequencies are: 20mhz, 26mhz, 40mhz, 80mhz",
+            ),
+            (
+                Chip::Esp32h2,
+                FlashFrequency::_80Mhz,
+                "The flash frequency '80mhz' is not supported by the esp32h2",
+                "The supported frequencies are: 12mhz, 16mhz, 24mhz, 48mhz",
+            ),
+        ] {
+            let error = frequency.encode_flash_frequency(chip).unwrap_err();
+            assert_eq!(error.to_string(), message);
+            assert_eq!(error.help().unwrap().to_string(), help);
+        }
+    }
 
-        let error = FlashFrequency::_80Mhz
-            .encode_flash_frequency(Chip::Esp32h2)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "The flash frequency '80mhz' is not supported by the esp32h2, supported: 12mhz, 16mhz, 24mhz, 48mhz"
-        );
+    #[cfg(feature = "cli")]
+    #[test]
+    fn flash_frequency_cli_names_match_clap() {
+        use clap::ValueEnum;
+
+        for frequency in FlashFrequency::value_variants() {
+            let value = frequency.to_possible_value().unwrap();
+            assert_eq!(frequency.cli_name(), value.get_name());
+        }
     }
 }

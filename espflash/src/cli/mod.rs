@@ -1386,6 +1386,13 @@ pub fn resolve_image_format(
     Ok(requested)
 }
 
+/// The flash frequency from the arguments, or else from the configuration file
+fn flash_frequency(flash_config_args: &FlashConfigArgs, config: &Config) -> Option<FlashFrequency> {
+    flash_config_args
+        .flash_freq
+        .or(config.project_config.flash.freq)
+}
+
 /// Make flash data from the given arguments
 pub fn make_flash_data(
     image_args: ImageArgs,
@@ -1402,9 +1409,7 @@ pub fn make_flash_data(
         .flash_size
         .or(config.project_config.flash.size)
         .or_else(|| Some(FlashSize::default()));
-    let freq = flash_config_args
-        .flash_freq
-        .or(config.project_config.flash.freq);
+    let freq = flash_frequency(flash_config_args, config);
 
     let flash_settings = FlashSettings::new(mode, size, freq);
 
@@ -1515,19 +1520,31 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
     }
 }
 
-/// Check that no ESP-IDF specific arguments are given for other formats
-/// Checks the flash frequency against the chip given with `--chip`
+/// Check the flash frequency against the chip given with `--chip`
 ///
 /// Without `--chip`, the frequency is checked once the chip is detected. With
 /// it, an unsupported frequency fails before the device is reset.
+///
+/// Only ESP-IDF images written to flash encode the frequency, so nothing is
+/// checked for other formats or for `--ram`. Before the format is known
+/// (`None`), only `--flash-freq` is checked: the configured frequency may turn
+/// out to be ignored.
 pub fn check_flash_frequency(
     chip: Option<Chip>,
+    format: Option<ImageFormatKind>,
+    ram: bool,
     flash_config_args: &FlashConfigArgs,
     config: &Config,
 ) -> Result<()> {
-    let frequency = flash_config_args
-        .flash_freq
-        .or(config.project_config.flash.freq);
+    if ram {
+        return Ok(());
+    }
+
+    let frequency = match format {
+        Some(ImageFormatKind::EspIdf) => flash_frequency(flash_config_args, config),
+        Some(_) => None,
+        None => flash_config_args.flash_freq,
+    };
     if let (Some(chip), Some(frequency)) = (chip, frequency) {
         frequency.encode_flash_frequency(chip)?;
     }
@@ -1535,6 +1552,7 @@ pub fn check_flash_frequency(
     Ok(())
 }
 
+/// Check that no ESP-IDF specific arguments are given for other formats
 pub fn check_idf_args(
     format: ImageFormatKind,
     idf_format_args: &IdfFormatArgs,
@@ -1758,6 +1776,48 @@ mod test {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_check_flash_frequency() {
+        use ImageFormatKind::{DirectBoot, EspIdf};
+
+        // The ESP32-S3 doesn't support 48 MHz
+        let chip = Some(Chip::Esp32s3);
+        let args = |flash_freq| FlashConfigArgs {
+            flash_mode: None,
+            flash_freq,
+            flash_size: None,
+        };
+        let from_cli = args(Some(FlashFrequency::_48Mhz));
+        let no_args = args(None);
+        let no_config = Config::default();
+        let mut from_config = Config::default();
+        from_config.project_config.flash.freq = Some(FlashFrequency::_48Mhz);
+
+        // Rejected if an ESP-IDF image is written to flash
+        assert!(check_flash_frequency(chip, Some(EspIdf), false, &from_cli, &no_config).is_err());
+        assert!(check_flash_frequency(chip, Some(EspIdf), false, &no_args, &from_config).is_err());
+
+        // `--flash-freq` takes precedence over the configuration file
+        let supported = args(Some(FlashFrequency::_80Mhz));
+        assert!(check_flash_frequency(chip, Some(EspIdf), false, &supported, &from_config).is_ok());
+
+        // Direct boot images ignore the configured frequency
+        assert!(
+            check_flash_frequency(chip, Some(DirectBoot), false, &no_args, &from_config).is_ok()
+        );
+
+        // `--ram` doesn't use the frequency
+        assert!(check_flash_frequency(chip, Some(EspIdf), true, &from_cli, &from_config).is_ok());
+        assert!(check_flash_frequency(chip, None, true, &from_cli, &from_config).is_ok());
+
+        // Before the format is known, only `--flash-freq` is checked
+        assert!(check_flash_frequency(chip, None, false, &from_cli, &no_config).is_err());
+        assert!(check_flash_frequency(chip, None, false, &no_args, &from_config).is_ok());
+
+        // Without `--chip`, the frequency is checked after connecting
+        assert!(check_flash_frequency(None, Some(EspIdf), false, &from_cli, &no_config).is_ok());
     }
 
     #[test]

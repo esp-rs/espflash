@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The error for an unsupported flash frequency uses the CLI name and lists the frequencies the chip supports. With `--chip`, `flash` checks the frequency before connecting (#1198)
+- The error for an unsupported flash frequency uses the CLI name and lists the frequencies the chip supports. With `--chip`, `flash` checks the frequency of ESP-IDF images before connecting (#1198)
 - `write-bin --monitor` uses the ELF given with `--elf` to resolve addresses, instead of ignoring it, and checks that it matches the connected chip. `flash --monitor` warns that `--elf` is ignored, as the monitor uses the flashed image (#1192)
 - `--monitor-baud 0` (and `MONITOR_BAUD=0`) is rejected when parsing the arguments, instead of opening a monitor that prints garbage (#1193)
 - `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
