@@ -66,7 +66,19 @@ const MAX_ROM_BAUD: u32 = 921_600;
 /// Note that not all frequencies are supported by each target device.
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[derive(
-    Debug, Default, Clone, Copy, Hash, PartialEq, Eq, Display, VariantNames, Serialize, Deserialize,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    Hash,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Display,
+    VariantNames,
+    Serialize,
+    Deserialize,
 )]
 #[non_exhaustive]
 #[repr(u8)]

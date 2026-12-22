@@ -27,24 +27,20 @@ fn unsupported_flash_frequency_help(chip: &Chip) -> String {
         .flash_frequency_encodings()
         .into_keys()
         .collect::<Vec<_>>();
-    // The variants are declared in ascending order
-    frequencies.sort_by_key(|frequency| *frequency as u8);
+    frequencies.sort();
 
     let names = frequencies
         .iter()
         .map(|frequency| frequency.cli_name())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut help = format!("The supported frequencies are: {names}");
-    // The configuration file spells them differently
-    if let Some(highest) = frequencies.last() {
-        help += &format!(
-            " (in `espflash.toml`, use e.g. `{}`)",
-            highest.config_name()
-        );
-    }
+    let highest = frequencies
+        .last()
+        .expect("every chip has flash frequencies")
+        .config_name();
 
-    help
+    // The configuration file spells them differently
+    format!("The supported frequencies are: {names} (in `espflash.toml`, use e.g. `{highest}`)")
 }
 
 // A type alias for a dynamic error that can be used in the library.
@@ -950,6 +946,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use strum::IntoEnumIterator;
+
     use super::*;
 
     #[test]
@@ -973,6 +971,11 @@ mod tests {
             let error = frequency.encode_flash_frequency(chip).unwrap_err();
             assert_eq!(error.to_string(), message);
             assert_eq!(error.help().unwrap().to_string(), help);
+        }
+
+        // Every chip has frequencies to list
+        for chip in Chip::iter() {
+            assert!(unsupported_flash_frequency_help(&chip).contains("mhz"));
         }
     }
 
