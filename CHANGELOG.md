@@ -33,7 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 - Update `esp-idf-part` to 0.7, which parses and validates partition tables like `gen_esp32part.py` of ESP-IDF. Its types are part of the public API, e.g. in `cli::parse_partition_table` and `IdfBootloaderFormat::partition_table` (#1165)
 - With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
-- `cargo espflash flash` and `save-image` report a target not supported error after building instead of before (#1197)
 
 ### Fixed
 

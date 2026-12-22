@@ -2,7 +2,14 @@
 
 #[cfg(feature = "serialport")]
 use std::fmt::{Display, Formatter};
-use std::{array::TryFromSliceError, io, num::ParseIntError, ops::Range, str::Utf8Error};
+use std::{
+    array::TryFromSliceError,
+    io,
+    num::ParseIntError,
+    ops::Range,
+    path::PathBuf,
+    str::Utf8Error,
+};
 
 use miette::Diagnostic;
 #[cfg(feature = "serialport")]
@@ -280,7 +287,7 @@ pub enum Error {
         code(espflash::not_an_elf),
         help("Use `write-bin` to write a raw binary to flash")
     )]
-    NotAnElf(String),
+    NotAnElf(PathBuf),
 
     /// Supplied ELF image contains an invalid application descriptor
     #[error("Supplied ELF image contains an invalid application descriptor")]

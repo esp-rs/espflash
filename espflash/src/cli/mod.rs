@@ -29,7 +29,7 @@ use esp_idf_part::{DataType, FlashLayout, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
-use object::FileKind;
+use object::{Endianness, read::elf::ElfFile32};
 use serde::{Deserialize, Serialize};
 use serialport::{FlowControl, SerialPortInfo, SerialPortType, UsbPortInfo};
 
@@ -1566,11 +1566,9 @@ pub fn check_idf_args(
 }
 
 pub fn check_is_elf(data: &[u8], image: &Path) -> Result<(), Error> {
-    if matches!(FileKind::parse(data), Ok(FileKind::Elf32 | FileKind::Elf64)) {
-        Ok(())
-    } else {
-        Err(Error::NotAnElf(image.display().to_string()))
-    }
+    ElfFile32::<Endianness>::parse(data)
+        .map(|_| ())
+        .map_err(|_| Error::NotAnElf(image.to_path_buf()))
 }
 
 mod test {
@@ -1797,8 +1795,25 @@ mod test {
     #[test]
     fn test_check_is_elf() {
         let elf = Path::new("tests/data/esp_hal_direct_boot_s3.elf");
-        assert!(check_is_elf(&fs::read(elf).unwrap(), elf).is_ok());
+        let data = fs::read(elf).unwrap();
 
+        // Valid ELF
+        assert!(check_is_elf(&data, elf).is_ok());
+
+        // Valid header, but the rest is truncated
+        assert!(matches!(
+            check_is_elf(&data[..100], elf),
+            Err(Error::NotAnElf(_))
+        ));
+
+        // 64-bit ELF
+        let elf64 = Path::new("tests/data/x86_64_linux.elf");
+        assert!(matches!(
+            check_is_elf(&fs::read(elf64).unwrap(), elf64),
+            Err(Error::NotAnElf(_))
+        ));
+
+        // Not an ELF
         let img = Path::new("tests/data/esp_hal_direct_boot_s3.img");
         assert!(matches!(
             check_is_elf(&fs::read(img).unwrap(), img),

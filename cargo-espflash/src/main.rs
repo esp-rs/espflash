@@ -379,11 +379,11 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     }
 
     let chip = flasher.chip();
-    let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
-
     if !chip.supports_build_target(&build_ctx.target) {
         return Err(UnsupportedTargetError::new(&build_ctx.target, chip).into());
     }
+
+    let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
 
     // Enforce minimum chip revision from ELF metadata (unless --force or secure
     // download mode).
@@ -484,6 +484,12 @@ fn build(
         .or_else(|| target_env.as_deref().ok())
         .or_else(|| cargo_config.target())
         .ok_or_else(|| NoTargetError::new(chip))?;
+
+    if let Some(chip) = chip
+        && !chip.supports_build_target(target)
+    {
+        return Err(UnsupportedTargetError::new(target, chip).into());
+    }
 
     let mut metadata_cmd = MetadataCommand::new();
     if build_options.no_default_features {
@@ -662,10 +668,6 @@ fn save_image(args: SaveImageArgs, config: &Config) -> Result<()> {
 
     let build_ctx = build(&args.build_args, &cargo_config, Some(chip))?;
     let elf_data = fs::read(&build_ctx.artifact_path).into_diagnostic()?;
-
-    if !chip.supports_build_target(&build_ctx.target) {
-        return Err(UnsupportedTargetError::new(&build_ctx.target, chip).into());
-    }
 
     let format = resolve_image_format(args.format, config, &elf_data, true)?;
     check_idf_args(
