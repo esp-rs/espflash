@@ -125,6 +125,11 @@ impl FlashFrequency {
     pub(crate) fn cli_name(self) -> String {
         self.to_string().trim_start_matches('_').to_lowercase()
     }
+
+    /// The name of the frequency in `espflash.toml`, such as `80MHz`
+    pub(crate) fn config_name(self) -> String {
+        self.cli_name().replace("mhz", "MHz")
+    }
 }
 
 /// Supported flash modes

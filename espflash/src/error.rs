@@ -29,11 +29,21 @@ fn supported_flash_frequencies(chip: &Chip) -> String {
     // The variants are declared in ascending order
     frequencies.sort_by_key(|frequency| *frequency as u8);
 
-    frequencies
+    let names = frequencies
         .iter()
         .map(|frequency| frequency.cli_name())
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    let mut help = format!("The supported frequencies are: {names}");
+    // The configuration file spells them differently
+    if let Some(highest) = frequencies.last() {
+        help += &format!(
+            " (in `espflash.toml`, use e.g. `{}`)",
+            highest.config_name()
+        );
+    }
+
+    help
 }
 
 // A type alias for a dynamic error that can be used in the library.
@@ -241,7 +251,7 @@ pub enum Error {
     #[error("The flash frequency '{}' is not supported by the {chip}", .frequency.cli_name())]
     #[diagnostic(
         code(espflash::unsupported_flash_frequency),
-        help("The supported frequencies are: {}", supported_flash_frequencies(chip))
+        help("{}", supported_flash_frequencies(chip))
     )]
     UnsupportedFlashFrequency {
         /// Chip
@@ -935,13 +945,15 @@ mod tests {
                 Chip::Esp32s3,
                 FlashFrequency::_48Mhz,
                 "The flash frequency '48mhz' is not supported by the esp32s3",
-                "The supported frequencies are: 20mhz, 26mhz, 40mhz, 80mhz",
+                "The supported frequencies are: 20mhz, 26mhz, 40mhz, 80mhz \
+                 (in `espflash.toml`, use e.g. `80MHz`)",
             ),
             (
                 Chip::Esp32h2,
                 FlashFrequency::_80Mhz,
                 "The flash frequency '80mhz' is not supported by the esp32h2",
-                "The supported frequencies are: 12mhz, 16mhz, 24mhz, 48mhz",
+                "The supported frequencies are: 12mhz, 16mhz, 24mhz, 48mhz \
+                 (in `espflash.toml`, use e.g. `48MHz`)",
             ),
         ] {
             let error = frequency.encode_flash_frequency(chip).unwrap_err();
@@ -952,12 +964,15 @@ mod tests {
 
     #[cfg(feature = "cli")]
     #[test]
-    fn flash_frequency_cli_names_match_clap() {
+    fn flash_frequency_names_match_clap_and_the_config_file() {
         use clap::ValueEnum;
 
         for frequency in FlashFrequency::value_variants() {
             let value = frequency.to_possible_value().unwrap();
             assert_eq!(frequency.cli_name(), value.get_name());
+
+            let config = toml::Value::try_from(frequency).unwrap();
+            assert_eq!(config.as_str(), Some(frequency.config_name().as_str()));
         }
     }
 }
