@@ -1305,31 +1305,16 @@ pub fn make_image_format_with_chip_revision<'a>(
 ) -> Result<ImageFormat<'a>, Error> {
     let image_format: ImageFormat<'a> = match image_format_kind {
         ImageFormatKind::EspIdf => {
-            let mut args = idf_format_args.unwrap_or_default();
-            // Set bootloader path with precedence
-            if args.bootloader.is_none() {
-                args.bootloader = config
-                    .project_config
-                    .idf_format_args
-                    .bootloader
-                    .clone()
-                    .or(build_ctx_bootloader);
-            }
-
-            // Set partition table path with precedence
-            if args.partition_table.is_none() {
-                args.partition_table = config
-                    .project_config
-                    .idf_format_args
-                    .partition_table
-                    .clone()
-                    .or(build_ctx_partition_table);
-            }
+            let args = idf_format_args.unwrap_or_default();
+            // The files found in the build come last
+            let (bootloader, partition_table) = idf_file_paths(&args, config);
+            let bootloader = bootloader.or(build_ctx_bootloader.as_deref());
+            let partition_table = partition_table.or(build_ctx_partition_table.as_deref());
             IdfBootloaderFormat::new_with_chip_revision(
                 elf_data,
                 flash_data,
-                args.partition_table.as_deref(),
-                args.bootloader.as_deref(),
+                partition_table,
+                bootloader,
                 args.partition_table_offset,
                 args.target_app_partition.as_deref(),
                 chip_revision,
@@ -1343,6 +1328,22 @@ pub fn make_image_format_with_chip_revision<'a>(
     };
 
     Ok(image_format)
+}
+
+/// The paths of the bootloader and the partition table from the arguments, or
+/// else from the configuration file
+fn idf_file_paths<'a>(
+    args: &'a IdfFormatArgs,
+    config: &'a Config,
+) -> (Option<&'a Path>, Option<&'a Path>) {
+    let project = &config.project_config.idf_format_args;
+
+    (
+        args.bootloader.as_deref().or(project.bootloader.as_deref()),
+        args.partition_table
+            .as_deref()
+            .or(project.partition_table.as_deref()),
+    )
 }
 
 /// Warns about the ESP-IDF specific settings of the configuration file, which
@@ -1555,19 +1556,10 @@ pub fn check_idf_files(
         return Ok(());
     }
 
-    let project = &config.project_config.idf_format_args;
-    let files = [
-        idf_format_args
-            .bootloader
-            .as_ref()
-            .or(project.bootloader.as_ref()),
-        idf_format_args
-            .partition_table
-            .as_ref()
-            .or(project.partition_table.as_ref()),
-    ];
-    for path in files.into_iter().flatten() {
-        fs::File::open(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+    let (bootloader, partition_table) = idf_file_paths(idf_format_args, config);
+    for path in [bootloader, partition_table].into_iter().flatten() {
+        // Opening a directory succeeds on Linux and macOS, reading it doesn't
+        fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
     }
 
     Ok(())
@@ -1855,6 +1847,11 @@ mod test {
         assert_eq!(
             check(EspIdf, &table, &config),
             Err("tests/data/missing.csv".to_owned())
+        );
+        // A directory can't be read as a file
+        assert_eq!(
+            check(EspIdf, &missing("tests/data"), &config),
+            Err("tests/data".to_owned())
         );
         // Existing files pass, and other formats don't use the files
         assert_eq!(
