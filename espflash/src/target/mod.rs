@@ -396,7 +396,7 @@ impl Chip {
     /// Without this, the 2nd-stage bootloader sees the CPU still on BBPLL and
     /// powers down the BBPLL (which also clocks USB-Serial/JTAG), hangs in SHA
     /// if crypto clock != XTAL, or ROM hangs without UART0 SCLK / SPI2 clocks.
-    /// 
+    ///
     /// TODO: Revisit if we need this when ECO3 is out
     #[cfg(feature = "serialport")]
     pub(crate) fn restore_clocks_before_reset(&self, connection: &mut Connection) {
