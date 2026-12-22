@@ -2,7 +2,7 @@
 
 #[cfg(feature = "serialport")]
 use std::fmt::{Display, Formatter};
-use std::{array::TryFromSliceError, io, num::ParseIntError, str::Utf8Error};
+use std::{array::TryFromSliceError, io, num::ParseIntError, ops::Range, str::Utf8Error};
 
 use miette::Diagnostic;
 #[cfg(feature = "serialport")]
@@ -93,6 +93,23 @@ pub enum Error {
     )]
     ElfNotRamLoadable,
 
+    /// A RAM segment of the image overlaps the running flash stub
+    #[error(
+        "The flash stub is resident at {stub:#010x?}, so the image can't be loaded at the overlapping address range {segment:#010x?}"
+    )]
+    #[diagnostic(
+        code(espflash::ram_segment_overlaps_stub),
+        help(
+            "Link the image at addresses the stub does not use, or use the `--no-stub` option to load it with the ROM loader"
+        )
+    )]
+    RamSegmentOverlapsStub {
+        /// Address range of the RAM segment
+        segment: Range<u32>,
+        /// Address range of the stub
+        stub: Range<u32>,
+    },
+
     /// The supplied ELF image is too large for the configured app partition
     #[error(
         "Supplied ELF image of {0}B is too big, and doesn't fit configured app partition of {1}B"
@@ -158,6 +175,12 @@ pub enum Error {
     )]
     NoSerial,
 
+    /// The block size to read the flash with is larger than the flash stub
+    /// accepts
+    #[error("The read block size {0:#x} is too large, the flash stub accepts at most 0x1000")]
+    #[diagnostic(code(espflash::read_flash::block_size_too_large))]
+    ReadBlockSizeTooLarge(u32),
+
     /// Read more bytes than expected
     #[error("Read more bytes than expected")]
     #[diagnostic(code(espflash::read_flash::read_more_than_expected))]
@@ -184,7 +207,7 @@ pub enum Error {
     #[diagnostic(
         code(espflash::serial_not_selected),
         help(
-            "Make sure to provide a serial port via argument, environment variable or configuration file when using the `--non-interactive` flag"
+            "Make sure to provide a serial port via argument, environment variable or configuration file when using the `--non-interactive` flag, unless exactly one port matches a known dev board or a configured USB device"
         )
     )]
     SerialNotSelected,
@@ -203,6 +226,13 @@ pub enum Error {
     #[error("Flash chip not supported, unrecognized flash ID: {0:#x}")]
     #[diagnostic(code(espflash::unrecognized_flash))]
     UnsupportedFlash(u8),
+
+    /// Flash size that the header of an ESP-IDF image can't describe
+    #[error(
+        "A flash size of {0} can't be written to the image header, the smallest supported size is 1MB"
+    )]
+    #[diagnostic(code(espflash::unsupported_image_flash_size))]
+    UnsupportedImageFlashSize(FlashSize),
 
     /// Flash frequency not supported by chip
     #[error("The specified flash frequency '{frequency}' is not supported by the {chip}")]
@@ -318,7 +348,7 @@ pub enum Error {
     InvalidResponse(String),
 
     /// An invalid address and/or size argument was provided
-    #[error("Invalid `address`({address})  and/or `size`({size}) argument(s)")]
+    #[error("Invalid `address`({address}) and/or `size`({size}) argument(s)")]
     #[diagnostic(
         code(espflash::erase_region::invalid_argument),
         help("`address` ({address}) and `size` ({size}) must be multiples of 0x1000 (4096)")
@@ -788,6 +818,13 @@ impl RomError {
         RomError { command, kind }
     }
 }
+
+/// A command that the ROM loader does not support, e.g. in Secure Download
+/// Mode.
+#[derive(Clone, Copy, Debug, Error)]
+#[error("The bootloader does not support the {0} command")]
+#[cfg(feature = "serialport")]
+pub(crate) struct UnsupportedCommand(pub(crate) CommandType);
 
 /// Missing partition error.
 #[cfg(feature = "cli")]

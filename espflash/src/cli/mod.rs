@@ -103,7 +103,8 @@ pub struct ConnectArgs {
     #[arg(short = 'p', long, env = "ESPFLASH_PORT")]
     pub port: Option<String>,
     /// Avoids asking the user for interactions like selecting/resetting the
-    /// device
+    /// device. The monitor still reads keys, but only when stdin is a terminal
+    /// and espflash runs in the foreground
     #[arg(long)]
     pub non_interactive: bool,
     /// Wait for the serial port to appear instead of failing when it is not
@@ -227,8 +228,10 @@ pub struct ReadFlashArgs {
     pub address: u32,
     /// Size of each individual packet of data
     ///
-    /// Defaults to 0x1000 (FLASH_SECTOR_SIZE)
-    #[arg(long, default_value = "0x1000", value_parser = parse_nonzero_u32)]
+    /// Defaults to 0x1000 (FLASH_SECTOR_SIZE), which is also the largest block
+    /// the flash stub accepts. Without the stub, the ROM always sends 64-byte
+    /// blocks and this has no effect.
+    #[arg(long, default_value = "0x1000", value_parser = parse_read_block_size)]
     pub block_size: u32,
     /// Connection configuration
     #[clap(flatten)]
@@ -239,6 +242,9 @@ pub struct ReadFlashArgs {
     /// File name to save the read data to
     pub file: PathBuf,
     /// Maximum number of un-acked packets
+    ///
+    /// Has no effect: the flash stub always waits for each packet to be
+    /// acknowledged, and the ROM ignores the value.
     #[arg(long, default_value = "64", value_parser = parse_u32)]
     pub max_in_flight: u32,
 }
@@ -322,7 +328,7 @@ pub struct MonitorArgs {
 #[non_exhaustive]
 pub struct MonitorConfigArgs {
     /// Baud rate at which to monitor the target device
-    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_u32)]
+    #[arg(short = 'r', long, env = "MONITOR_BAUD", default_value = "115_200", value_parser = parse_nonzero_u32)]
     pub monitor_baud: u32,
     /// ELF image to load the symbols from
     #[arg(long, value_name = "FILE")]
@@ -335,7 +341,7 @@ pub struct MonitorConfigArgs {
     ///
     /// Only valid when `non_interactive` is also set.
     #[arg(long)]
-    no_reset: bool,
+    pub no_reset: bool,
     /// The encoding of the target's serial output.
     #[arg(long, short = 'L')]
     log_format: Option<LogFormat>,
@@ -433,6 +439,18 @@ fn parse_nonzero_u32(input: &str) -> Result<u32, String> {
     }
 }
 
+/// The flash stub rejects `READ_FLASH` blocks larger than one sector with a
+/// bare `Other (0x0)` error, so refuse them before connecting.
+fn parse_read_block_size(input: &str) -> Result<u32, String> {
+    let size = parse_nonzero_u32(input)?;
+    if size > FLASH_SECTOR_SIZE as u32 {
+        return Err(format!(
+            "must be at most {FLASH_SECTOR_SIZE:#x}, the largest block the flash stub accepts"
+        ));
+    }
+    Ok(size)
+}
+
 /// Parses an integer, in base-10 or hexadecimal format, into a [u32]
 pub fn parse_u32(input: &str) -> Result<u32, ParseIntError> {
     let input: &str = &input.replace('_', "");
@@ -520,7 +538,8 @@ pub fn board_info(args: &ConnectArgs, config: &Config) -> Result<()> {
         println!("Security features: None");
     }
 
-    flasher.connection().reset_after(!args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -535,16 +554,15 @@ pub fn checksum_md5(args: &ChecksumMd5Args, config: &Config) -> Result<()> {
     println!("0x{checksum:032x}");
 
     let chip = flasher.chip();
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
 
 /// List the available serial ports.
 pub fn list_ports(args: &ListPortsArgs, config: &PortConfig) -> Result<()> {
-    let mut ports: Vec<SerialPortInfo> = serial::detect_usb_serial_ports(true)?
+    let mut ports: Vec<SerialPortInfo> = serial::detect_usb_serial_ports(args.list_all_ports)?
         .into_iter()
         .filter(|p| args.list_all_ports || serial::known_ports_filter(p, config))
         .collect();
@@ -639,7 +657,6 @@ pub fn parse_chip_rev(chip_rev: &str) -> Result<u16> {
                     chip_rev: chip_rev.to_string(),
                 })
             })
-            .into_diagnostic()
     };
 
     let major = parse_or_error(split.next())?;
@@ -648,8 +665,8 @@ pub fn parse_chip_rev(chip_rev: &str) -> Result<u16> {
     if split.next().is_some() {
         return Err(Error::ParseChipRevError {
             chip_rev: chip_rev.to_string(),
-        })
-        .into_diagnostic();
+        }
+        .into());
     }
 
     Ok(major * 100 + minor)
@@ -668,7 +685,9 @@ pub fn print_board_info(flasher: &mut Flasher) -> Result<DeviceInfo> {
 
     println!("Crystal frequency: {}", info.crystal_frequency);
     println!("Flash size:        {}", info.flash_size);
-    println!("Features:          {}", info.features.join(", "));
+    if !info.features.is_empty() {
+        println!("Features:          {}", info.features.join(", "));
+    }
 
     if let Some(ref mac) = info.mac_address {
         println!("MAC address:       {mac}");
@@ -741,22 +760,58 @@ pub fn load_monitor_elfs<'a>(
     Ok(MonitorElfs { elfs })
 }
 
+/// Reads the ELF given with `--elf`, if any, for the monitor of a command that
+/// doesn't flash an ELF itself
+pub fn read_monitor_elf(monitor_args: &MonitorConfigArgs) -> Result<Option<Vec<u8>>> {
+    let Some(path) = &monitor_args.elf else {
+        return Ok(None);
+    };
+
+    fs::read(path)
+        .map(Some)
+        .map_err(|e| Error::FileOpenError(path.display().to_string(), e).into())
+}
+
+/// Makes the monitor of a command that flashes an ELF use that ELF
+///
+/// The flashed image is what runs on the device, so an ELF given with `--elf`
+/// is ignored, with a warning when a monitor is opened.
+pub fn use_flashed_elf_for_monitor(
+    monitor_args: &mut MonitorConfigArgs,
+    image: &Path,
+    monitor: bool,
+) {
+    if let Some(warning) = ignored_elf_warning(monitor_args.elf.as_deref(), image, monitor) {
+        warn!("{warning}");
+    }
+
+    monitor_args.elf = Some(image.to_path_buf());
+}
+
+fn ignored_elf_warning(elf: Option<&Path>, image: &Path, monitor: bool) -> Option<String> {
+    let elf = elf?;
+    let same_file = elf == image
+        || matches!(
+            (fs::canonicalize(elf), fs::canonicalize(image)),
+            (Ok(elf), Ok(image)) if elf == image
+        );
+
+    (monitor && !same_file).then(|| {
+        format!(
+            "`--elf` is ignored when flashing, the monitor uses the symbols of the flashed image '{}'",
+            image.display()
+        )
+    })
+}
+
 /// Open a serial monitor
 pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     let mut connect_args = args.connect_args.clone();
     debug!("The flash stub is not used by `monitor`, `--no-stub` has no effect");
     connect_args.no_stub = true;
+    let firmware_elf = read_monitor_elf(&args.monitor_args)?;
     let mut flasher = connect(&connect_args, config, true, true)?;
     let pid = flasher.connection().usb_pid();
-
-    let firmware_elf = if let Some(elf_path) = args.monitor_args.elf.clone() {
-        let path = fs::canonicalize(elf_path).into_diagnostic()?;
-        let data = fs::read(path).into_diagnostic()?;
-
-        Some(data)
-    } else {
-        None
-    };
 
     let chip = flasher.chip();
     let dev_info = flasher.device_info()?;
@@ -960,9 +1015,8 @@ pub fn erase_flash(args: EraseFlashArgs, config: &Config) -> Result<()> {
     let chip = flasher.chip();
 
     flasher.erase_flash()?;
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     info!("Flash has been erased!");
 
@@ -972,7 +1026,7 @@ pub fn erase_flash(args: EraseFlashArgs, config: &Config) -> Result<()> {
 /// Erase a specified region of flash memory
 pub fn erase_region(args: EraseRegionArgs, config: &Config) -> Result<()> {
     if args.connect_args.no_stub {
-        return Err(Error::StubRequired).into_diagnostic();
+        return Err(Error::StubRequired.into());
     }
 
     if !args.address.is_multiple_of(FLASH_SECTOR_SIZE as u32)
@@ -981,8 +1035,8 @@ pub fn erase_region(args: EraseRegionArgs, config: &Config) -> Result<()> {
         return Err(Error::InvalidEraseRegionArgument {
             address: args.address,
             size: args.size,
-        })
-        .into_diagnostic();
+        }
+        .into());
     }
 
     let mut flasher = connect(&args.connect_args, config, true, true)?;
@@ -994,9 +1048,8 @@ pub fn erase_region(args: EraseRegionArgs, config: &Config) -> Result<()> {
     );
 
     flasher.erase_region(args.address, args.size)?;
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -1056,16 +1109,49 @@ fn erase_partition(flasher: &mut Flasher, part: &Partition) -> Result<()> {
     let offset = part.offset();
     let size = part.size();
 
-    flasher.erase_region(offset, size).into_diagnostic()
+    Ok(flasher.erase_region(offset, size)?)
+}
+
+/// Returns an error if a file cannot be written at `path` because `path` is a
+/// directory or its directory does not exist.
+fn check_output_file(path: &Path) -> Result<(), Error> {
+    let error = |kind, message: &str| {
+        Error::FileOpenError(
+            path.display().to_string(),
+            std::io::Error::new(kind, message),
+        )
+    };
+
+    if path.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::IsADirectory,
+            "the path is a directory",
+        ));
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if !dir.is_dir() {
+        return Err(error(
+            std::io::ErrorKind::NotFound,
+            "the directory does not exist",
+        ));
+    }
+
+    Ok(())
 }
 
 /// Read flash content and write it to a file
 pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
+    // Check the output path before the device is reset into its bootloader.
+    check_output_file(&args.file)?;
+
     let mut flasher = connect(&args.connect_args, config, false, false)?;
     print_board_info(&mut flasher)?;
 
-    if args.connect_args.no_stub {
-        flasher.read_flash_rom(
+    if flasher.uses_stub() {
+        flasher.read_flash(
             args.address,
             args.size,
             args.block_size,
@@ -1073,7 +1159,12 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
             args.file,
         )?;
     } else {
-        flasher.read_flash(
+        if args.block_size != FLASH_SECTOR_SIZE as u32 {
+            warn!(
+                "`--block-size` has no effect without the flash stub, the ROM always sends 64-byte blocks"
+            );
+        }
+        flasher.read_flash_rom(
             args.address,
             args.size,
             args.block_size,
@@ -1083,9 +1174,8 @@ pub fn read_flash(args: ReadFlashArgs, config: &Config) -> Result<()> {
     }
 
     let chip = flasher.chip();
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     Ok(())
 }
@@ -1314,7 +1404,7 @@ pub fn resolve_image_format(
                     "The `{requested}` image format was requested, but the ELF image was built for `{elf}`"
                 );
             } else {
-                return Err(Error::ImageFormatMismatch { requested, elf }).into_diagnostic();
+                return Err(Error::ImageFormatMismatch { requested, elf }.into());
             }
         }
         _ => {}
@@ -1370,11 +1460,21 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
     let mut buffer = Vec::with_capacity(size.try_into().into_diagnostic()?);
     f.read_to_end(&mut buffer).into_diagnostic()?;
 
+    // Read the ELF for the monitor before connecting, so a bad path doesn't
+    // reset the device
+    let monitor_elf = if args.monitor {
+        read_monitor_elf(&args.monitor_args)?
+    } else {
+        None
+    };
+
     let mut flasher = connect(&args.connect_args, config, args.no_verify, args.no_skip)?;
     let dev_info = print_board_info(&mut flasher)?;
 
     let chip = flasher.chip();
     let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
+
+    ensure_chip_compatibility(chip, monitor_elf.as_deref())?;
 
     flasher.write_bin_to_flash(args.address, &buffer, &mut EspflashProgress::default())?;
 
@@ -1385,7 +1485,7 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
         preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
 
-        let elfs = load_monitor_elfs(None, &monitor_args, &dev_info)?;
+        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, &dev_info)?;
         let elf_refs = elfs.refs();
 
         monitor(
@@ -1437,9 +1537,33 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
         _ => Err(Error::FirmwareChipMismatch {
             elf: elf_chip.to_string(),
             detected: chip,
-        })
-        .into_diagnostic(),
+        }
+        .into()),
     }
+}
+
+/// Checks that the header of an ESP-IDF image can describe the flash size
+/// from `--flash-size` or the config file, before connecting
+///
+/// An image loaded with `--ram` has no such header, so nothing is checked.
+pub fn check_image_flash_size(
+    format: ImageFormatKind,
+    ram: bool,
+    flash_config_args: &FlashConfigArgs,
+    config: &Config,
+) -> Result<()> {
+    if ram {
+        return Ok(());
+    }
+
+    let size = flash_config_args
+        .flash_size
+        .or(config.project_config.flash.size);
+    if let (ImageFormatKind::EspIdf, Some(size)) = (format, size) {
+        size.encode_flash_size()?;
+    }
+
+    Ok(())
 }
 
 /// Check that no ESP-IDF specific arguments are given for other formats
@@ -1535,6 +1659,73 @@ mod test {
         }
     }
 
+    #[derive(Parser)]
+    struct MonitorConfigTestParser {
+        #[clap(flatten)]
+        args: MonitorConfigArgs,
+    }
+
+    #[test]
+    fn test_read_monitor_elf() {
+        assert_eq!(
+            read_monitor_elf(
+                &MonitorConfigTestParser::parse_from("write-bin".split_whitespace()).args
+            )
+            .unwrap(),
+            None
+        );
+
+        let args = MonitorConfigTestParser::parse_from(
+            "write-bin --elf tests/data/esp32c6_backtrace".split_whitespace(),
+        )
+        .args;
+        let elf = read_monitor_elf(&args).unwrap().unwrap();
+        assert_eq!(elf, fs::read("tests/data/esp32c6_backtrace").unwrap());
+
+        let args = MonitorConfigTestParser::parse_from(
+            "write-bin --elf tests/data/missing.elf".split_whitespace(),
+        )
+        .args;
+        let error = read_monitor_elf(&args).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
+        ));
+    }
+
+    #[test]
+    fn test_use_flashed_elf_for_monitor() {
+        let image = Path::new("app.elf");
+
+        let mut args = MonitorConfigTestParser::parse_from("flash".split_whitespace()).args;
+        use_flashed_elf_for_monitor(&mut args, image, true);
+        assert_eq!(args.elf.as_deref(), Some(image));
+
+        let mut args =
+            MonitorConfigTestParser::parse_from("flash --elf other.elf".split_whitespace()).args;
+        use_flashed_elf_for_monitor(&mut args, image, true);
+        assert_eq!(args.elf.as_deref(), Some(image));
+    }
+
+    #[test]
+    fn test_ignored_elf_warning() {
+        let image = Path::new("tests/data/esp32c6_backtrace");
+
+        // No `--elf`, or no monitor: nothing to warn about
+        assert_eq!(ignored_elf_warning(None, image, true), None);
+        let other = Path::new("tests/data/esp32c6");
+        assert_eq!(ignored_elf_warning(Some(other), image, false), None);
+
+        // Another ELF with a monitor
+        let warning = ignored_elf_warning(Some(other), image, true).unwrap();
+        assert!(warning.contains("`--elf` is ignored"));
+        assert!(warning.contains("tests/data/esp32c6_backtrace"));
+
+        // The same file, spelled differently
+        let same = Path::new("./tests/data/esp32c6_backtrace");
+        assert_eq!(ignored_elf_warning(Some(same), image, true), None);
+    }
+
     #[test]
     fn test_parse_hex_partition_table_offset() {
         let command = "command --partition-table-offset 0x8000";
@@ -1561,6 +1752,79 @@ mod test {
         assert!(parse_u32("0xg").is_err());
         assert!(parse_u32("-123").is_err());
         assert!(parse_u32("12.34").is_err());
+    }
+
+    #[derive(Parser)]
+    struct MonitorBaudTestParser {
+        #[clap(flatten)]
+        args: MonitorConfigArgs,
+    }
+
+    #[test]
+    fn test_monitor_baud_rejects_zero() {
+        for baud in ["0", "0x0"] {
+            let args = MonitorBaudTestParser::try_parse_from(["monitor", "-r", baud]);
+            assert!(args.is_err());
+        }
+        let args = MonitorBaudTestParser::parse_from(["monitor"]).args;
+        assert_eq!(args.monitor_baud, 115_200);
+    }
+
+    #[derive(Parser)]
+    struct ReadFlashTestParser {
+        #[clap(flatten)]
+        args: ReadFlashArgs,
+    }
+
+    #[test]
+    fn test_read_flash_block_size_limit() {
+        let parse = |block_size: &str| {
+            ReadFlashTestParser::try_parse_from([
+                "read-flash",
+                "--block-size",
+                block_size,
+                "0",
+                "0x1000",
+                "out.bin",
+            ])
+        };
+        for block_size in ["0", "0x1001", "0x2000", "65536"] {
+            assert!(parse(block_size).is_err(), "{block_size} was accepted");
+        }
+        for (block_size, expected) in [("1", 1), ("0x800", 0x800), ("0x1000", 0x1000)] {
+            assert_eq!(parse(block_size).unwrap().args.block_size, expected);
+        }
+        let args = ReadFlashTestParser::parse_from(["read-flash", "0", "0x1000", "out.bin"]).args;
+        assert_eq!(args.block_size, 0x1000);
+    }
+
+    #[test]
+    fn test_check_image_flash_size() {
+        use ImageFormatKind::{DirectBoot, EspIdf};
+
+        let args = |flash_size| FlashConfigArgs {
+            flash_mode: None,
+            flash_freq: None,
+            flash_size,
+        };
+        let from_cli = args(Some(FlashSize::_256Kb));
+        let no_args = args(None);
+        let no_config = Config::default();
+        let mut from_config = Config::default();
+        from_config.project_config.flash.size = Some(FlashSize::_256Kb);
+
+        assert!(check_image_flash_size(EspIdf, false, &no_args, &no_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, false, &from_cli, &no_config).is_err());
+        assert!(check_image_flash_size(EspIdf, false, &no_args, &from_config).is_err());
+
+        // `--flash-size` takes precedence over the configuration file
+        let supported = args(Some(FlashSize::_4Mb));
+        assert!(check_image_flash_size(EspIdf, false, &supported, &from_config).is_ok());
+
+        // Direct boot images and `--ram` don't encode the size
+        assert!(check_image_flash_size(DirectBoot, false, &from_cli, &from_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, true, &from_cli, &no_config).is_ok());
+        assert!(check_image_flash_size(EspIdf, true, &no_args, &from_config).is_ok());
     }
 
     #[test]
@@ -1660,5 +1924,55 @@ mod test {
             resolve(Some(EspIdf), &config, &direct_boot, true),
             Some(EspIdf)
         );
+    }
+
+    #[test]
+    fn test_errors_keep_code_and_help() {
+        #[derive(Parser)]
+        struct EraseRegionParser {
+            #[clap(flatten)]
+            args: EraseRegionArgs,
+        }
+
+        // Both errors are returned before connecting to a device
+        let erase_region_error = |command: &str| {
+            let args = EraseRegionParser::parse_from(command.split_whitespace()).args;
+            erase_region(args, &Config::default()).unwrap_err()
+        };
+        let direct_boot = fs::read("tests/data/esp_hal_direct_boot_c6.elf").unwrap();
+
+        for (error, code) in [
+            (
+                erase_region_error("erase-region 0x1001 0x1000"),
+                "espflash::erase_region::invalid_argument",
+            ),
+            (
+                erase_region_error("erase-region --no-stub 0x1000 0x1000"),
+                "espflash::stub_required",
+            ),
+            (
+                resolve_image_format(
+                    Some(ImageFormatKind::EspIdf),
+                    &Config::default(),
+                    &direct_boot,
+                    false,
+                )
+                .unwrap_err(),
+                "espflash::image_format_mismatch",
+            ),
+        ] {
+            assert_eq!(error.code().map(|c| c.to_string()).as_deref(), Some(code));
+            assert!(error.help().is_some(), "{code} has no help");
+        }
+    }
+
+    #[test]
+    fn check_output_file_rejects_missing_directories_and_directories() {
+        let dir = std::env::temp_dir();
+
+        assert!(check_output_file(&dir.join("espflash-no-such-dir").join("out.bin")).is_err());
+        assert!(check_output_file(&dir).is_err());
+        assert!(check_output_file(&dir.join("out.bin")).is_ok());
+        assert!(check_output_file(Path::new("out.bin")).is_ok());
     }
 }

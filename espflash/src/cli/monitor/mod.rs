@@ -96,6 +96,31 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Returns whether the monitor reads keys from the terminal.
+///
+/// With `--non-interactive`, only when espflash is in the foreground of a
+/// terminal on stdin. Elsewhere nobody types, and raw mode would stop a
+/// background process (`SIGTTOU`).
+fn reads_keys(non_interactive: bool) -> bool {
+    !non_interactive || stdin_is_foreground_terminal()
+}
+
+/// Returns whether stdin is a terminal and espflash is in its foreground.
+#[cfg(unix)]
+fn stdin_is_foreground_terminal() -> bool {
+    // `tcgetpgrp` gives -1 when stdin is not a terminal. Both calls only pass
+    // integers, so they are safe.
+    unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() }
+}
+
+/// Returns whether stdin is a terminal.
+#[cfg(not(unix))]
+fn stdin_is_foreground_terminal() -> bool {
+    use std::io::IsTerminal;
+
+    io::stdin().is_terminal()
+}
+
 /// Open a serial monitor on the given serial port, using the given input
 /// parser.
 pub fn monitor(
@@ -129,7 +154,7 @@ pub fn monitor(
         // it to reappear. Any other error, e.g. a baud rate the driver
         // rejects, would fail the same way on every reopen.
         let port_name = match serial.name() {
-            Some(port_name) if serial.bytes_to_read().is_err() => port_name,
+            Some(port_name) if is_disconnecting(&serial) => port_name,
             _ => return Err(e).into_diagnostic(),
         };
         debug!("Failed to configure serial port {port_name}: {e}");
@@ -140,9 +165,10 @@ pub fn monitor(
         };
     }
 
+    let read_keys = reads_keys(non_interactive);
     // We are in raw mode until `_raw_mode` is dropped (ie. this function
     // returns).
-    let _raw_mode = RawModeGuard::new();
+    let _raw_mode = read_keys.then(RawModeGuard::new);
 
     let firmware_elf = elfs.first().map(|v| &**v);
     let stdout = stdout();
@@ -179,7 +205,7 @@ pub fn monitor(
     let mut download_mode = (pid == USB_SERIAL_JTAG_PID).then(DownloadModeDetector::default);
 
     let mut buff = [0; 1024];
-    let mut user_input_handler = InputHandler::new(pid, non_interactive);
+    let mut user_input_handler = read_keys.then(|| InputHandler::new(pid, non_interactive));
     loop {
         let read_count = match serial.read(&mut buff) {
             Ok(count) => count,
@@ -217,7 +243,9 @@ pub fn monitor(
             );
         }
 
-        if !user_input_handler.handle(&mut serial)? {
+        if let Some(handler) = &mut user_input_handler
+            && !handler.handle(&mut serial)?
+        {
             break;
         }
     }
@@ -225,16 +253,36 @@ pub fn monitor(
     Ok(())
 }
 
+/// Whether every request to the port fails within a short grace period.
+///
+/// On macOS, configuring a disconnecting USB device fails with `EDEVERR`
+/// slightly before other requests start failing with `ENXIO`.
+fn is_disconnecting(serial: &Port) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while serial.bytes_to_read().is_ok() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 /// Waits for a disconnected serial port to reappear and reopens it.
 ///
 /// Returns `None` if the user pressed CTRL+C while waiting.
 fn reopen(port_name: &str, baud: u32, non_interactive: bool) -> Result<Option<Port>> {
     warn!("Serial port {port_name} disconnected, waiting for it to reappear");
+    let read_keys = reads_keys(non_interactive);
     loop {
-        let key = match key_event() {
-            Ok(key) => key,
-            Err(_) if non_interactive => None,
-            Err(err) => return Err(err).into_diagnostic(),
+        let key = if read_keys {
+            match key_event() {
+                Ok(key) => key,
+                Err(_) if non_interactive => None,
+                Err(err) => return Err(err).into_diagnostic(),
+            }
+        } else {
+            None
         };
         if let Some(key) = key
             && key.kind == KeyEventKind::Press

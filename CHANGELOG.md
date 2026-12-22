@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Flasher::uses_stub` returns whether the flash stub is in use (#1129)
 - `--wait` flag to wait for the serial port to appear instead of failing when it is not present (#1116)
 - `--no-verify` and `--no-skip` flags for `write-bin` (#1117)
 - `direct-boot` image format for applications built with `esp-bootloader-direct-boot`, which the ROM starts without a second-stage bootloader. It is rejected on ESP32-C3 revisions before v0.3 and ESP32-P4 revisions before v3.0 (#1114, #1123)
 - The image format is detected from the ELF metadata of `esp-hal` applications when no format is given (#1114)
 - Add ESP32-H21 support (#1121)
 - The monitor warns when a device connected over USB-Serial-JTAG boots into download mode, and explains that resets over USB-Serial-JTAG cannot leave it if the boot pin was low at the last power-on or EN reset (#1132)
+- `IdfBootloaderFormat::from_bytes` takes the partition table and the bootloader as bytes instead of paths, for callers without a file system, e.g. in WebAssembly (#1162)
+- `MonitorConfigArgs::no_reset` is public (#1149)
 
 ### Changed
 
@@ -28,10 +31,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
+- With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
 
 ### Fixed
 
 - `--before no-reset-no-sync` without `--chip` is rejected when the arguments are parsed, instead of after about 6.6 s of failed connection attempts (#1157)
+- A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)
+- `write-bin --monitor` uses the ELF given with `--elf` to resolve addresses, instead of ignoring it, and checks that it matches the connected chip. `flash --monitor` warns that `--elf` is ignored, as the monitor uses the flashed image (#1192)
+- `read-flash --block-size` above 0x1000 is rejected when parsing the arguments, also with `--no-stub`, where it had no effect, instead of failing after connecting with `Other (0x0)` from the flash stub. `Flasher::read_flash` returns the new `Error::ReadBlockSizeTooLarge` for it. With `--no-stub`, any other non-default `--block-size` logs a warning that it has no effect (#1196)
+- `--monitor-baud 0` (and `MONITOR_BAUD=0`) is rejected when parsing the arguments, instead of opening a monitor that prints garbage (#1193)
+- `read-flash` keeps an existing output file when the read fails, and checks the output path before it connects, reporting a missing directory as a file error instead of a connection error after a reset (#1191)
+- When an ELF has no debug information for an address, the monitor no longer names it after a mapping symbol (`$x`, `$d`), an assembler-local label (`.L0`), a section or a file symbol, or after the function that ends just before it (#1190)
+- `flash --ram` pads every RAM segment to a multiple of 4 bytes, like esptool. A segment of another length failed to load on the ESP32-S3, and with the stub also on other chips when its last block was shorter than 4 bytes (#1171)
+- `flash --ram` sets the baud rate back to 115,200 before starting the image, so a RAM application that keeps the UART configuration prints at the monitor's baud rate instead of the flashing one. The monitor no longer switches a 26 MHz ESP32-C2 to 74,880 baud after `flash --ram`, which does not reset the chip (#1168)
+- `board-info`, `flash` and other commands that print the board information no longer fail in Secure Download Mode on ESP32-C3, ESP32-C6, ESP32-S2 and ESP32-S3. Like esptool, they omit the chip features there (#1163)
+- A bootloader file that cannot be read is reported as a file open error with its path, instead of a connection error (#1162)
+- ESP-IDF images for the ESP32-S31 with 32 KB MMU pages, which ESP-IDF uses at its default 2 MB flash size, are accepted instead of being rejected as an invalid application descriptor (#1160)
+- `list-ports` no longer lists every port twice on macOS, as `/dev/cu.*` and `/dev/tty.*`, unless `--list-all-ports` is given (#1156)
 - Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
 - An explicitly given `--port` that is a character device but not among the enumerated serial ports, e.g. an on-chip UART of an embedded Linux board, is used instead of failing with "serial port not found" (#1122)
 - `list-ports` prints USB IDs as `VID:PID` instead of `PID:VID` (#1112)
@@ -39,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without `--partition-table-offset`, write the partition table at 0x8000 for the bundled bootloader, which reads it there (#1107)
 - Serial commands fail with a timeout once their timeout elapses, instead of hanging when a device stops accepting data or keeps sending unrelated output (#1110)
 - `--after watchdog-reset` resets ESP32-C2, ESP32-C3, ESP32-C5, ESP32-C61, ESP32-P4, ESP32-S2, ESP32-S3 and ESP32-S31 with their watchdog on any serial port, and uses a hard reset on the other chips and in Secure Download Mode, like esptool. It used to do nothing on some ports and fail after the operation on other chips, leaving the chip in the bootloader (#1120)
-- The monitor opened after flashing waits for the serial port to reappear when the device has already disconnected, e.g. after `--after watchdog-reset` over USB, instead of failing with an I/O error (#1120)
+- The monitor opened after flashing waits for the serial port to reappear when the device has already disconnected, e.g. after `--after watchdog-reset` over USB, instead of failing with an I/O error (#1120, #1144)
 - `Chip::write_efuse` configures the ESP32-H2 eFuse write timing in the ESP32-H2 eFuse registers instead of the ESP32-S3 register addresses (#1125)
 - `Chip::write_efuse` retries a burn that did not set all bits, and fails if they are still not set after three attempts, instead of reporting success (#1125)
 - `Chip::write_efuse` no longer reports every ESP32 burn outside the 3/4 coding scheme as failed, and checks the decoder status like espefuse (#1125)
@@ -58,6 +74,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `board-info` decodes the embedded flash and PSRAM of ESP32-S3 chips from their eFuses like esptool, instead of reporting "Embedded Flash" or "Embedded PSRAM" based on the eFuse block version. It lists IEEE802.15.4 for ESP32-C6 and ESP32-H2, and shows ESP32 coding scheme 3 as "None (may contain encoding data)" instead of "Invalid"
 - `board-info` decodes the embedded flash and PSRAM of ESP32-S3 chips from their eFuses like esptool, instead of reporting "Embedded Flash" or "Embedded PSRAM" based on the eFuse block version. It lists IEEE802.15.4 for ESP32-C6 and ESP32-H2, and shows ESP32 coding scheme 3 as "None (may contain encoding data)" instead of "Invalid" (#1126)
 - `board-info` decodes the embedded flash and PSRAM of ESP32-S3 chips from their eFuses like esptool, instead of reporting "Embedded Flash" or "Embedded PSRAM" based on the eFuse block version. It reports the embedded flash of ESP32-C2, ESP32-C3 and ESP32-C6, lists IEEE802.15.4 for ESP32-C6 and ESP32-H2, and shows ESP32 coding scheme 3 as "None (may contain encoding data)" instead of "Invalid" (#1126)
+- Secure Download Mode is only assumed when the ROM loader rejects reading a register as an unsupported command, like esptool. A chip that does not answer, e.g. with `--before no-reset-no-sync` while the application runs, is reported as a connection error instead of with a false Secure Download Mode warning. Connecting to an ESP32 no longer waits for two 3 s timeouts, as commands that the ROM loader does not support now fail at once (#1145)
+- Errors such as `erase-region` with an unaligned address or `--no-stub`, a `--format` that contradicts the ELF image and a chip that does not match the ELF image show their error code and help (#1148)
+- `flash --ram --monitor` monitors the RAM application instead of resetting the device, which booted the application in flash (#1149)
+- `flash --ram` rejects images that overlap the running flash stub before writing them, instead of overwriting the stub and timing out (#1149)
+- `flash --ram` no longer requires the ESP-IDF app descriptor (#1149)
+- With `--non-interactive`, the monitor no longer switches the terminal to raw mode or reads keys from it when stdin is not a terminal, e.g. redirected from `/dev/null`, or when espflash runs in the background, e.g. under `timeout`. It used to stop in the background and leave the terminal in raw mode when killed (#1159)
+- Over USB-Serial-JTAG, every command disables the RTC watchdog and makes the super watchdog feed itself when connecting, like esptool, on every chip with USB-Serial-JTAG. Only flashing disabled the RTC watchdog before, not on ESP32-C6, ESP32-H2, ESP32-H21 and ESP32-H4, and the super watchdog never (#1129)
+- A flash stub that is still running, e.g. after `--after no-reset-no-stub`, is detected when connecting and used like esptool does, also with `--no-stub`. espflash used to upload the stub again, and with `--no-stub` failed with "expected response of at least 20 bytes, received 18 bytes" (#1129)
+- With `--non-interactive` and no port given, the only port that matches a known dev board or a configured USB device is used, as without `--non-interactive`. It used to fail whenever more than one port was detected. Without such a port, it fails instead of asking to confirm a single unknown port (#1129)
+- The hard reset after an operation resets the chip over a UART port also when it was not reset before, e.g. with `--before no-reset`. With DTR still asserted from opening the port, pulsing RTS did not reset the chip, which stayed in the bootloader (#1129)
 
 ### Removed
 

@@ -3447,12 +3447,15 @@ dependencies = [
  "chrono",
  "clap",
  "env_logger",
+ "espflash",
  "log",
  "pyo3",
  "serde",
+ "serde_json",
  "serde_yaml",
  "serialport",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

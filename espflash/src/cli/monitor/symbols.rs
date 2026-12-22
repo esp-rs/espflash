@@ -5,7 +5,25 @@ use addr2line::{
     LookupResult,
     gimli::{self, Dwarf, EndianSlice, LittleEndian, SectionId},
 };
-use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, read::File};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind, read::File};
+
+/// Returns the name of a symbol table entry that can name a function or an
+/// object.
+///
+/// Section and file symbols, mapping symbols such as the RISC-V `$x` and `$d`
+/// (whose names start with `$`), and assembler-local labels such as `.L0`
+/// don't name code or data.
+fn meaningful_name<'data, S: ObjectSymbol<'data>>(symbol: &S) -> Option<&'data str> {
+    if matches!(symbol.kind(), SymbolKind::Section | SymbolKind::File) {
+        return None;
+    }
+    match symbol.name() {
+        Ok(name) if !name.is_empty() && !name.starts_with('$') && !name.starts_with(".L") => {
+            Some(name)
+        }
+        _ => None,
+    }
+}
 
 /// A function found at some address, see [`Symbols::frames`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,16 +149,31 @@ impl<'sym> Symbols<'sym> {
         // Don't use `symbol_map().get(addr)` - it's documentation says
         // "Get the symbol before the given address."
         // which might be totally wrong
-        let symbol = self.object.symbols().find(|symbol| {
-            (symbol.address()..=(symbol.address() + symbol.size())).contains(&addr)
+        //
+        // A symbol with a size contains the address if the address is in
+        // `address..address + size`. Labels from assembly, such as `_start`,
+        // have no size, so they only match their own address.
+        let sized = self.object.symbols().find(|symbol| {
+            symbol.size() > 0
+                && (symbol.address()..(symbol.address() + symbol.size())).contains(&addr)
+                && meaningful_name(symbol).is_some()
+        });
+        let symbol = sized.or_else(|| {
+            self.object
+                .symbols()
+                .filter(|symbol| {
+                    symbol.size() == 0
+                        && symbol.address() == addr
+                        && meaningful_name(symbol).is_some()
+                })
+                // Prefer function symbols over other labels at the same
+                // address: at `0x40800000`, `_vector_table` (FUNC) wins over
+                // `_trap_section_origin` (NOTYPE).
+                .min_by_key(|symbol| symbol.kind() != SymbolKind::Text)
         })?;
 
-        match symbol.name() {
-            Ok(name) if !name.is_empty() => {
-                Some(addr2line::demangle_auto(std::borrow::Cow::Borrowed(name), None).to_string())
-            }
-            _ => None,
-        }
+        let name = meaningful_name(&symbol)?;
+        Some(addr2line::demangle_auto(std::borrow::Cow::Borrowed(name), None).to_string())
     }
 
     /// Returns the file name and line number of the function at the given
@@ -158,5 +191,46 @@ impl<'sym> Symbols<'sym> {
                 _ => None,
             }
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name_at(addr: u64) -> Option<String> {
+        let bytes = std::fs::read("tests/data/esp32c6_backtrace").unwrap();
+        let symbols = Symbols::try_from(&bytes).unwrap();
+        symbols.symbol_table_name(addr)
+    }
+
+    #[test]
+    fn symbol_table_name_skips_mapping_symbols_and_local_labels() {
+        // `$x` and `.L0` are at the start of `main`, before it in the symbol
+        // table.
+        assert_eq!(name_at(0x4201_0224).as_deref(), Some("main"));
+        // `$x` is at the start of the vector table, before it in the symbol
+        // table.
+        assert_eq!(name_at(0x4080_0000).as_deref(), Some("_vector_table"));
+    }
+
+    #[test]
+    fn symbol_table_name_excludes_the_end_of_a_symbol() {
+        // `<&str as Display>::fmt` is at `0x42010256` with a size of 16 and
+        // comes before `<&dyn Debug as Debug>::fmt` in the symbol table, so
+        // this is the first byte of the next function.
+        assert_eq!(
+            name_at(0x4201_0266).as_deref(),
+            Some("<&dyn core::fmt::Debug as core::fmt::Debug>::fmt")
+        );
+        assert_eq!(
+            name_at(0x4201_0265).as_deref(),
+            Some("<&str as core::fmt::Display>::fmt")
+        );
+    }
+
+    #[test]
+    fn symbol_table_name_finds_labels_without_a_size() {
+        assert_eq!(name_at(0x4201_0072).as_deref(), Some("_start"));
     }
 }

@@ -236,9 +236,8 @@ fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
     );
 
     erase_partitions(&mut flasher, &partitions)?;
-    flasher
-        .connection()
-        .reset_after(!args.connect_args.no_stub, chip)?;
+    let use_stub = flasher.uses_stub();
+    flasher.connection().reset_after(use_stub, chip)?;
 
     info!("Specified partitions successfully erased!");
 
@@ -247,7 +246,7 @@ fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
 
 fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let mut monitor_args = args.flash_args.monitor_args;
-    monitor_args.elf = Some(args.image.clone());
+    use_flashed_elf_for_monitor(&mut monitor_args, &args.image, args.flash_args.monitor);
     check_monitor_args(
         &args.flash_args.monitor,
         &monitor_args,
@@ -264,6 +263,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_args.erase_parts,
         &args.flash_args.erase_data_parts,
     )?;
+    check_image_flash_size(format, args.flash_args.ram, &args.flash_config_args, config)?;
 
     let mut flasher = connect(
         &args.connect_args,
@@ -283,7 +283,11 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let chip = flasher.chip();
     let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
 
-    if args.flash_args.image.check_app_descriptor && format == ImageFormatKind::EspIdf {
+    // A RAM image does not go through the second-stage bootloader
+    if args.flash_args.image.check_app_descriptor
+        && format == ImageFormatKind::EspIdf
+        && !args.flash_args.ram
+    {
         check_idf_bootloader(&elf_data)?;
     }
 
@@ -308,14 +312,14 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
             .unwrap_or(0);
         let effective_min_rev = args.flash_args.image.min_chip_rev.max(metadata_min_rev);
         if effective_min_rev > 0 {
-            flasher
-                .verify_minimum_revision(effective_min_rev)
-                .into_diagnostic()?;
+            flasher.verify_minimum_revision(effective_min_rev)?;
         }
     }
 
     if args.flash_args.ram {
         flasher.load_elf_to_ram(&elf_data, &mut EspflashProgress::default())?;
+        // A reset would boot the application in flash instead
+        monitor_args.no_reset = true;
     } else {
         let flash_data = make_flash_data(
             args.flash_args.image,
@@ -355,8 +359,10 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     if args.flash_args.monitor {
         let pid = flasher.connection().usb_pid();
 
-        preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
-        monitor_args.elf = Some(args.image);
+        // Without a reset, there is no ROM output at the ROM's baud rate
+        if !args.flash_args.ram {
+            preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
+        }
 
         let elfs = load_monitor_elfs(Some(elf_data.as_ref()), &monitor_args, &dev_info)?;
         let elf_refs = elfs.refs();

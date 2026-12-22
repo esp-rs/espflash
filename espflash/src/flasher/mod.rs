@@ -4,11 +4,9 @@
 //! application to a target device. It additionally provides some operations to
 //! read information from the target device.
 
-#[cfg(feature = "serialport")]
-use std::fs::OpenOptions;
 use std::str::FromStr;
 #[cfg(feature = "serialport")]
-use std::{borrow::Cow, io::Write, path::PathBuf, thread::sleep, time::Duration};
+use std::{borrow::Cow, path::PathBuf, thread::sleep, time::Duration};
 
 #[cfg(feature = "serialport")]
 use log::{debug, info, warn};
@@ -26,7 +24,7 @@ use crate::connection::Port;
 #[cfg(feature = "serialport")]
 pub use crate::connection::SecurityInfo;
 #[cfg(feature = "serialport")]
-use crate::target::{DefaultProgressCallback, ProgressCallbacks};
+use crate::target::{DefaultProgressCallback, ProgressCallbacks, WDT_WKEY};
 use crate::{
     Error,
     target::{Chip, XtalFrequency},
@@ -35,7 +33,7 @@ use crate::{
 use crate::{
     command::{Command, CommandType},
     connection::{Connection, reset::ResetBeforeOperation},
-    error::{ConnectionError, ResultExt as _},
+    error::{ConnectionError, ResultExt as _, UnsupportedCommand},
     flasher::stubs::{
         CHIP_DETECT_MAGIC_REG_ADDR,
         DEFAULT_TIMEOUT,
@@ -57,6 +55,11 @@ pub(crate) const TRY_SPI_PARAMS: [SpiAttachParams; 2] =
 pub(crate) const FLASH_SECTOR_SIZE: usize = 0x1000;
 pub(crate) const FLASH_WRITE_SIZE: usize = 0x400;
 pub(crate) const STUB_FLASH_WRITE_SIZE: usize = 0x4000;
+/// Highest baud rate the ROM loaders receive reliably. Through a CP2102N, the
+/// ESP32-C2 ROM drops data at 1,152,000 baud and the ESP32-C61 ROM at
+/// 1,500,000 baud.
+#[cfg(feature = "serialport")]
+const MAX_ROM_BAUD: u32 = 921_600;
 
 /// Supported flash frequencies
 ///
@@ -217,7 +220,7 @@ impl FlashSize {
             _64Mb => 6,
             _128Mb => 7,
             _256Mb => 8,
-            _ => return Err(Error::UnsupportedFlash(self as u8)),
+            _ => return Err(Error::UnsupportedImageFlashSize(self)),
         };
 
         Ok(encoded)
@@ -453,7 +456,7 @@ pub struct DeviceInfo {
     pub crystal_frequency: XtalFrequency,
     /// The total available flash size
     pub flash_size: FlashSize,
-    /// Device features
+    /// Device features, empty in Secure Download Mode
     pub features: Vec<String>,
     /// MAC address
     pub mac_address: Option<String>,
@@ -590,7 +593,20 @@ impl Flasher {
             return Err(Box::new((e, connection)));
         }
 
-        detect_sdm(&mut connection);
+        // Like esptool, use a stub that is still running, which only answers
+        // the stub protocol, rather than loading it again.
+        let stub_running = connection.stub_running;
+        if stub_running && use_stub {
+            info!("The flash stub is already running, no upload is necessary");
+        } else if stub_running {
+            warn!("The flash stub is already running, using it instead of the ROM loader");
+        }
+        let use_stub = use_stub || stub_running;
+
+        // The stub does not run in Secure Download Mode
+        if !stub_running && let Err(e) = detect_sdm(&mut connection) {
+            return Err(Box::new((e, connection)));
+        }
 
         let detected_chip = if connection.before_operation() != ResetBeforeOperation::NoResetNoSync
         {
@@ -637,24 +653,58 @@ impl Flasher {
             chip_revision,
             flash_size: None,
             spi_params: SpiAttachParams::default(),
-            use_stub,
+            // Unless the stub is already running, `load_stub` sets this once
+            // the stub runs
+            use_stub: stub_running,
             verify,
             skip,
         };
 
         if flasher.connection.before_operation() == ResetBeforeOperation::NoResetNoSync {
+            // The loader of a previous connection is still running.
+            flasher.use_stub = use_stub;
             return Ok(flasher);
         }
+
+        let baud = baud.filter(|&baud| baud > 115_200);
+
+        // Baud rate the loader on the device currently uses
+        let mut loader_baud = match flasher.connection.baud() {
+            Ok(loader_baud) => loader_baud,
+            Err(e) => return Err(Box::new((e, flasher.into_connection()))),
+        };
 
         if !flasher.connection.secure_download_mode {
             if let Err(e) = flasher.power_on_flash() {
                 return Err(Box::new((e, flasher.into_connection())));
             }
+            // The running stub has already disabled the watchdogs
+            if !stub_running && let Err(e) = flasher.disable_watchdog() {
+                return Err(Box::new((e, flasher.into_connection())));
+            }
 
             // Load flash stub if enabled.
-            if use_stub {
+            if use_stub && !stub_running {
                 info!("Using flash stub");
-                if let Err(e) = flasher.load_stub() {
+                // Uploading the stub at 115,200 baud takes about half a second
+                // over UART, so switch the ROM loader to the requested rate
+                // first, as far as it receives reliably. Some ROM loaders
+                // change back to the previous rate when they start the stub.
+                let mut greeting_baud = None;
+                if let Some(baud) = baud
+                    && let Some(keeps_baud) = flasher.chip.rom_keeps_baud_for_stub()
+                {
+                    let rom_baud = baud.min(MAX_ROM_BAUD);
+                    if let Err(e) = flasher.change_baud(rom_baud) {
+                        return Err(Box::new((e, flasher.into_connection())));
+                    }
+                    if keeps_baud {
+                        loader_baud = rom_baud;
+                    } else {
+                        greeting_baud = Some(loader_baud);
+                    }
+                }
+                if let Err(e) = flasher.load_stub(greeting_baud) {
                     return Err(Box::new((e, flasher.into_connection())));
                 }
             }
@@ -664,14 +714,13 @@ impl Flasher {
             }
         } else if use_stub {
             warn!("Stub is not supported in Secure Download Mode, setting --no-stub");
-            flasher.use_stub = false;
         }
 
         // Now that we have established a connection and detected the chip and
         // flash size, we can set the baud rate of the connection to the
         // configured value.
         if let Some(baud) = baud
-            && baud > 115_200
+            && baud != loader_baud
             && let Err(e) = flasher.change_baud(baud)
         {
             return Err(Box::new((e, flasher.into_connection())));
@@ -702,12 +751,31 @@ impl Flasher {
         Ok(self.chip_revision)
     }
 
-    /// Disable the watchdog timer.
+    /// Disables the RTC watchdog and makes the super watchdog feed itself,
+    /// when connected over USB-Serial-JTAG.
+    ///
+    /// Resetting into the bootloader over USB-Serial-JTAG resets neither of
+    /// them, so one that the application or the bootloader armed could reset
+    /// the chip during a long operation. Like esptool, [`Flasher::connect`]
+    /// already does this; the flasher stub also does it when it starts.
     pub fn disable_watchdog(&mut self) -> Result<(), Error> {
-        let mut target = self
-            .chip
-            .flash_target(self.spi_params, self.use_stub, false, false);
-        target.begin(&mut self.connection).flashing()?;
+        let Some(wdt) = self.chip.usb_serial_jtag_watchdogs() else {
+            return Ok(());
+        };
+        // WRITE_REG is not allowed in Secure Download Mode
+        if !self.connection.is_using_usb_serial_jtag() || self.connection.secure_download_mode {
+            return Ok(());
+        }
+
+        debug!("Disabling the RTC watchdog and auto-feeding the super watchdog");
+        let connection = &mut self.connection;
+        connection.write_reg(wdt.rtc_wdt_wprotect, WDT_WKEY, None)?;
+        connection.write_reg(wdt.rtc_wdt_config0, 0, None)?;
+        connection.write_reg(wdt.rtc_wdt_wprotect, 0, None)?;
+        connection.write_reg(wdt.swd_wprotect, wdt.swd_wkey, None)?;
+        connection.update_reg(wdt.swd_config, wdt.swd_auto_feed_en, 1)?;
+        connection.write_reg(wdt.swd_wprotect, 0, None)?;
+
         Ok(())
     }
 
@@ -807,9 +875,8 @@ impl Flasher {
         Ok(())
     }
 
-    fn load_stub(&mut self) -> Result<(), Error> {
-        debug!("Loading flash stub for chip: {:?}", self.chip);
-
+    /// Returns the flash stub for the connected chip and revision.
+    fn stub(&mut self) -> FlashStub {
         // Get chip revision for ESP32-P4 (needed to select correct stub)
         let revision = if matches!(self.chip, Chip::Esp32p4) {
             match self.chip_revision() {
@@ -830,8 +897,18 @@ impl Flasher {
             None
         };
 
-        // Load flash stub
-        let stub = FlashStub::get_with_rev(self.chip, revision);
+        FlashStub::get_with_rev(self.chip, revision)
+    }
+
+    /// Uploads and starts the flash stub.
+    ///
+    /// With `greeting_baud`, switches the port to that baud rate for the
+    /// stub's greeting, because the ROM loader changes back to it when it
+    /// starts the stub.
+    fn load_stub(&mut self, greeting_baud: Option<u32>) -> Result<(), Error> {
+        debug!("Loading flash stub for chip: {:?}", self.chip);
+
+        let stub = self.stub();
 
         let mut ram_target = self
             .chip
@@ -871,6 +948,10 @@ impl Flasher {
 
         debug!("Stub written!");
 
+        if let Some(baud) = greeting_baud {
+            self.connection.set_baud(baud)?;
+        }
+
         match self.connection.read(EXPECTED_STUB_HANDSHAKE.len())? {
             Some(resp) if resp == EXPECTED_STUB_HANDSHAKE.as_bytes() => Ok(()),
             resp => {
@@ -880,6 +961,7 @@ impl Flasher {
                 )))
             }
         }?;
+        self.use_stub = true;
 
         // Re-detect chip to check stub is up
         let chip = self.connection.detect_chip(self.use_stub)?;
@@ -1090,17 +1172,30 @@ impl Flasher {
         self.connection.secure_download_mode
     }
 
+    /// Whether the flash stub is in use, rather than the ROM loader.
+    ///
+    /// A stub that was already running is used even if `use_stub` was false
+    /// when connecting, and none is used in Secure Download Mode.
+    pub fn uses_stub(&self) -> bool {
+        self.use_stub
+    }
+
     /// Read and print any information we can about the connected device
     pub fn device_info(&mut self) -> Result<DeviceInfo, Error> {
         let chip = self.chip();
         let revision = self.chip_revision()?;
 
         let crystal_frequency = chip.xtal_frequency(self.connection())?;
-        let features = chip
-            .chip_features(self.connection())?
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
+        // Like esptool, report no features in Secure Download Mode, where the
+        // ROM loader does not allow reading the eFuses they come from
+        let features = if self.connection.secure_download_mode {
+            Vec::new()
+        } else {
+            chip.chip_features(self.connection())?
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
 
         let mac_address = (!self.connection.secure_download_mode)
             .then(|| chip.mac_address(self.connection()))
@@ -1120,7 +1215,9 @@ impl Flasher {
 
     /// Load an ELF image to RAM and execute it
     ///
-    /// Note that this will not touch the flash on the device
+    /// Note that this will not touch the flash on the device. The baud rate is
+    /// set back to 115,200 before the image starts, because it inherits the
+    /// UART configuration.
     pub fn load_elf_to_ram(
         &mut self,
         elf_data: &[u8],
@@ -1129,6 +1226,23 @@ impl Flasher {
         let elf = ElfFile::parse(elf_data)?;
         if rom_segments(self.chip, &elf).next().is_some() {
             return Err(Error::ElfNotRamLoadable);
+        }
+
+        // Loading a segment over the running stub would overwrite it
+        if self.use_stub {
+            let stub_ranges = self.stub().resident_ranges();
+            for segment in ram_segments(self.chip, &elf) {
+                let segment = segment.addr..segment.addr + segment.data.len() as u32;
+                if let Some(stub) = stub_ranges
+                    .iter()
+                    .find(|stub| stub.start < segment.end && segment.start < stub.end)
+                {
+                    return Err(Error::RamSegmentOverlapsStub {
+                        segment,
+                        stub: stub.clone(),
+                    });
+                }
+            }
         }
 
         let mut target = self.chip.ram_target(
@@ -1141,6 +1255,10 @@ impl Flasher {
             target
                 .write_segment(&mut self.connection, segment, progress)
                 .flashing()?;
+        }
+
+        if self.connection.baud()? != 115_200 {
+            self.change_baud(115_200)?;
         }
 
         target.finish(&mut self.connection, true).flashing()
@@ -1375,12 +1493,6 @@ impl Flasher {
 
         let mut data: Vec<u8> = Vec::new();
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
-
         while data.len() < size as usize {
             let block_len = std::cmp::min(BLOCK_LEN, size as usize - data.len());
             let block_offset = offset + data.len() as u32;
@@ -1406,7 +1518,8 @@ impl Flasher {
             data.append(&mut payload[..block_len].to_vec());
         }
 
-        file.write_all(&data)?;
+        std::fs::write(&file_path, &data)
+            .map_err(|e| Error::FileOpenError(file_path.display().to_string(), e))?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1417,6 +1530,9 @@ impl Flasher {
     }
 
     /// Read the flash and write it to a file.
+    ///
+    /// Returns [Error::ReadBlockSizeTooLarge] if `block_size` is above 0x1000,
+    /// the largest block the flash stub accepts.
     pub fn read_flash(
         &mut self,
         offset: u32,
@@ -1426,15 +1542,10 @@ impl Flasher {
         file_path: PathBuf,
     ) -> Result<(), Error> {
         debug!("Reading 0x{size:x}B from 0x{offset:08x}");
+        check_read_block_size(block_size)?;
         self.check_flash_region(offset, size)?;
 
         let mut data = Vec::new();
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&file_path)?;
 
         self.connection
             .with_timeout(CommandType::ReadFlash.timeout(), |connection| {
@@ -1486,7 +1597,8 @@ impl Flasher {
             return Err(Error::DigestMismatch(digest, checksum_md5.to_vec()));
         }
 
-        file.write_all(&data)?;
+        std::fs::write(&file_path, &data)
+            .map_err(|e| Error::FileOpenError(file_path.display().to_string(), e))?;
 
         info!(
             "Flash content successfully read and written to '{}'!",
@@ -1522,6 +1634,16 @@ impl Flasher {
     }
 }
 
+/// Checks that the flash stub accepts `block_size` for reading the flash. It
+/// answers a larger one with a bare `Other (0x0)` error.
+#[cfg(feature = "serialport")]
+fn check_read_block_size(block_size: u32) -> Result<(), Error> {
+    if block_size > FLASH_SECTOR_SIZE as u32 {
+        return Err(Error::ReadBlockSizeTooLarge(block_size));
+    }
+    Ok(())
+}
+
 /// Returns the size encoded in a flash chip ID, if it is a known one.
 #[cfg(feature = "serialport")]
 fn flash_size_from_id(flash_id: u32) -> Option<FlashSize> {
@@ -1536,17 +1658,28 @@ fn flash_size_from_id(flash_id: u32) -> Option<FlashSize> {
 }
 
 #[cfg(feature = "serialport")]
-fn detect_sdm(connection: &mut Connection) {
+fn detect_sdm(connection: &mut Connection) -> Result<(), Error> {
     if let Ok(security_info) = connection.security_info(false) {
         // Newer chips tell us if SDM is enabled.
         connection.secure_download_mode =
             security_info.security_flag_status("SECURE_DOWNLOAD_ENABLE");
-    } else if connection.read_reg(CHIP_DETECT_MAGIC_REG_ADDR).is_err() {
-        // On older chips, we have to guess by reading something. On these
-        // chips, there is always something readable at 0x40001000.
-        log::warn!("Secure Download Mode is enabled on this chip");
-        connection.secure_download_mode = true;
+        return Ok(());
     }
+
+    // On older chips, we have to guess by reading something that is always
+    // readable. Like esptool, only a ROM loader that does not support the
+    // command means Secure Download Mode. Other errors, such as a failed read
+    // or no answer, are returned.
+    match connection.read_reg(CHIP_DETECT_MAGIC_REG_ADDR) {
+        Ok(_) => {}
+        Err(Error::RomError(err)) if err.is::<UnsupportedCommand>() => {
+            warn!("Secure Download Mode is enabled on this chip");
+            connection.secure_download_mode = true;
+        }
+        Err(e) => return Err(e),
+    }
+
+    Ok(())
 }
 
 #[cfg(feature = "serialport")]
@@ -1562,5 +1695,161 @@ impl From<Flasher> for Port {
         // Enables `monitor(flasher.into(), …)`
         let connection: Connection = flasher.into();
         connection.into()
+    }
+}
+
+#[cfg(all(test, feature = "serialport"))]
+mod read_flash_tests {
+    use super::*;
+
+    #[test]
+    fn read_block_size_is_limited_to_a_sector() {
+        for block_size in [1, 0x800, 0x1000] {
+            assert!(check_read_block_size(block_size).is_ok(), "{block_size:#x}");
+        }
+        for block_size in [0x1001, 0x2000, u32::MAX] {
+            assert!(
+                matches!(
+                    check_read_block_size(block_size),
+                    Err(Error::ReadBlockSizeTooLarge(size)) if size == block_size
+                ),
+                "{block_size:#x}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, unix, feature = "serialport"))]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        thread,
+    };
+
+    use serialport::{SerialPort, UsbPortInfo};
+
+    use super::*;
+    use crate::connection::reset::ResetAfterOperation;
+
+    #[test]
+    fn flash_sizes_below_1mb_have_their_own_error() {
+        for (size, name) in [(FlashSize::_256Kb, "256KB"), (FlashSize::_512Kb, "512KB")] {
+            let error = size.encode_flash_size().unwrap_err();
+            assert!(matches!(error, Error::UnsupportedImageFlashSize(s) if s == size));
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        assert_eq!(FlashSize::_1Mb.encode_flash_size().unwrap(), 0);
+    }
+
+    /// Reads one SLIP frame from the device end of the port.
+    fn read_frame(device: &mut Port) {
+        let mut ends = 0;
+        while ends < 2 {
+            let mut byte = [0];
+            device.read_exact(&mut byte).unwrap();
+            ends += usize::from(byte[0] == 0xc0);
+        }
+    }
+
+    /// A ROM loader response frame for `ty` with the given status.
+    fn response(ty: CommandType, status: u8, error: u8) -> Vec<u8> {
+        vec![
+            0xc0, 0x01, ty as u8, 0x04, 0x00, 0, 0, 0, 0, status, error, 0, 0, 0xc0,
+        ]
+    }
+
+    /// Rejects a command like the ESP32 ROM loader rejects `GetSecurityInfo`
+    /// after `Sync`: 8 copies, 1 ms apart, of a reply with the opcode of the
+    /// last supported command, status 1 and error 0x05 (invalid message).
+    fn reject(device: &mut Port) {
+        read_frame(device);
+        for _ in 0..8 {
+            device
+                .write_all(&response(CommandType::Sync, 1, 0x05))
+                .unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Runs `detect_sdm` against a device that rejects `GetSecurityInfo`, as
+    /// the ESP32 ROM loader does, and then runs `read_reg`.
+    fn detect_sdm_with(
+        read_reg: impl FnOnce(&mut Port) + Send + 'static,
+    ) -> (Result<(), Error>, bool) {
+        let (mut device_port, host_port) = Port::pair().unwrap();
+        // Outlasts the host draining a rejection before its next command
+        device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
+        let port_info = UsbPortInfo {
+            vid: 0,
+            pid: 0,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        };
+        let mut connection = Connection::new(
+            host_port,
+            port_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::NoReset,
+            115_200,
+        );
+        // The thread returns its port to keep it open until detection finishes
+        let device = thread::spawn(move || {
+            reject(&mut device_port);
+            read_reg(&mut device_port);
+            device_port
+        });
+
+        let result = detect_sdm(&mut connection);
+        drop(device.join().unwrap());
+        (result, connection.secure_download_mode)
+    }
+
+    #[test]
+    fn unsupported_read_reg_means_secure_download_mode() {
+        let (result, sdm) = detect_sdm_with(reject);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(sdm);
+    }
+
+    #[test]
+    fn answered_read_reg_is_not_secure_download_mode() {
+        let (result, sdm) = detect_sdm_with(|device| {
+            read_frame(device);
+            device
+                .write_all(&response(CommandType::ReadReg, 0, 0))
+                .unwrap();
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!sdm);
+    }
+
+    #[test]
+    fn failed_read_reg_is_not_secure_download_mode() {
+        let (result, sdm) = detect_sdm_with(|device| {
+            read_frame(device);
+            device
+                .write_all(&response(CommandType::ReadReg, 1, 0x05))
+                .unwrap();
+        });
+        assert!(
+            matches!(&result, Err(Error::RomError(err)) if !err.is::<UnsupportedCommand>()),
+            "expected a ROM error, got {result:?}"
+        );
+        assert!(!sdm);
+    }
+
+    #[test]
+    fn read_reg_timeout_is_a_connection_error() {
+        let (result, sdm) = detect_sdm_with(|_| {});
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Connection(err))
+                    if matches!(err.downcast_ref(), Some(ConnectionError::Timeout(_)))
+            ),
+            "expected a timeout, got {result:?}"
+        );
+        assert!(!sdm);
     }
 }
