@@ -2,7 +2,14 @@
 
 #[cfg(feature = "serialport")]
 use std::fmt::{Display, Formatter};
-use std::{array::TryFromSliceError, io, num::ParseIntError, ops::Range, str::Utf8Error};
+use std::{
+    array::TryFromSliceError,
+    io,
+    num::ParseIntError,
+    ops::Range,
+    path::PathBuf,
+    str::Utf8Error,
+};
 
 use miette::Diagnostic;
 #[cfg(feature = "serialport")]
@@ -261,9 +268,10 @@ pub enum Error {
         found_minor: u16,
     },
 
-    /// Failed to parse chip revision due to invalid format
+    /// Failed to parse chip revision due to invalid format or an out of range
+    /// value
     #[error(
-        "Failed to parse chip revision: {chip_rev}. Chip revision must be in the format `major.minor`"
+        "Failed to parse chip revision: {chip_rev}. Chip revision must be in the format `major.minor`, up to 655.35, with a minor version of at most 99"
     )]
     #[diagnostic(code(espflash::cli::parse_chip_rev_error))]
     ParseChipRevError {
@@ -286,6 +294,14 @@ pub enum Error {
         help("Try running `cargo clean` and rebuilding the image")
     )]
     InvalidElf(#[source] CoreError),
+
+    /// Provided file is not a valid 32-bit ELF file
+    #[error("{0} is not a valid 32-bit ELF file")]
+    #[diagnostic(
+        code(espflash::not_an_elf),
+        help("If this is a raw binary, use `write-bin` to write it to flash")
+    )]
+    NotAnElf(PathBuf, #[source] CoreError),
 
     /// Supplied ELF image contains an invalid application descriptor
     #[error("Supplied ELF image contains an invalid application descriptor")]
@@ -416,7 +432,7 @@ pub enum Error {
         /// Offset of the partition
         partition_offset: u32,
         /// End of the partition table
-        table_end: u64,
+        table_end: u32,
     },
 
     /// App descriptor not present in the binary
@@ -552,18 +568,7 @@ impl From<AppDescriptorError> for Error {
 
 impl From<esp_idf_part::Error> for Error {
     fn from(err: esp_idf_part::Error) -> Self {
-        match err {
-            esp_idf_part::Error::PartitionBelowPartitionTable {
-                name,
-                offset,
-                table_end,
-            } => Self::PartitionBelowPartitionTable {
-                name,
-                partition_offset: offset,
-                table_end,
-            },
-            err => Self::Partition(Box::new(err)),
-        }
+        Self::Partition(Box::new(err))
     }
 }
 

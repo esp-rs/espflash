@@ -640,6 +640,23 @@ impl TestRunner {
             "partition table display",
         )?;
 
+        for value in ["1", "yes"] {
+            // Run directly, as `setup_command` sets the variable to `true`.
+            let output = self
+                .create_espflash_command(&["partition-table", partition_csv])
+                .current_dir(&self.workspace)
+                .env("ESPFLASH_SKIP_UPDATE_CHECK", value)
+                .output()?;
+            if !output.status.success() {
+                return Err(format!(
+                    "ESPFLASH_SKIP_UPDATE_CHECK={value} failed with status {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .into());
+            }
+        }
+
         let flash_frequency = match chip {
             "esp32c2" => "30mhz",
             "esp32h2" | "esp32h21" | "esp32h4" => "24mhz",
