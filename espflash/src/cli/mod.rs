@@ -16,7 +16,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, Read, Write},
     num::ParseIntError,
     path::{Path, PathBuf},
 };
@@ -1558,8 +1558,19 @@ pub fn check_idf_files(
 
     let (bootloader, partition_table) = idf_file_paths(idf_format_args, config);
     for path in [bootloader, partition_table].into_iter().flatten() {
-        // Opening a directory succeeds on Linux and macOS, reading it doesn't
-        fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+        fs::metadata(path)
+            .and_then(|metadata| {
+                if metadata.is_dir() {
+                    // Opening a directory succeeds on Linux and macOS
+                    Err(io::ErrorKind::IsADirectory.into())
+                } else if metadata.is_file() {
+                    File::open(path).map(drop)
+                } else {
+                    // A pipe can only be read once, when the image is built
+                    Ok(())
+                }
+            })
+            .map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
     }
 
     Ok(())
@@ -1875,6 +1886,25 @@ mod test {
         // `--ram` doesn't use the files
         assert!(check_idf_files(EspIdf, true, &table, &config).is_ok());
         assert!(check_idf_files(EspIdf, true, &IdfFormatArgs::default(), &from_config).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_idf_files_does_not_consume_a_pipe() {
+        use std::os::fd::AsRawFd;
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"partition table").unwrap();
+        drop(writer);
+
+        let path = PathBuf::from(format!("/dev/fd/{}", reader.as_raw_fd()));
+        let args = IdfFormatArgs {
+            partition_table: Some(path.clone()),
+            ..Default::default()
+        };
+        check_idf_files(ImageFormatKind::EspIdf, false, &args, &Config::default()).unwrap();
+
+        assert_eq!(fs::read(path).unwrap(), b"partition table");
     }
 
     #[test]
