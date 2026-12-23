@@ -254,6 +254,8 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     )?;
 
     let elf_data = fs::read(&args.image).into_diagnostic()?;
+    check_is_elf(&elf_data, &args.image)?;
+
     let format = resolve_image_format(args.format, config, &elf_data, args.force)?;
 
     check_idf_args(
@@ -264,6 +266,14 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_args.erase_data_parts,
     )?;
     check_image_flash_size(format, args.flash_args.ram, &args.flash_config_args, config)?;
+
+    // A RAM image does not go through the second-stage bootloader
+    if args.flash_args.image.check_app_descriptor
+        && format == ImageFormatKind::EspIdf
+        && !args.flash_args.ram
+    {
+        check_idf_bootloader(&elf_data)?;
+    }
 
     let mut flasher = connect(
         &args.connect_args,
@@ -282,14 +292,6 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
 
     let chip = flasher.chip();
     let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
-
-    // A RAM image does not go through the second-stage bootloader
-    if args.flash_args.image.check_app_descriptor
-        && format == ImageFormatKind::EspIdf
-        && !args.flash_args.ram
-    {
-        check_idf_bootloader(&elf_data)?;
-    }
 
     let dev_info = print_board_info(&mut flasher)?;
     let detected_chip_revision = dev_info
