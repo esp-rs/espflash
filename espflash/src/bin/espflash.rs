@@ -30,7 +30,8 @@ pub struct Cli {
         long,
         global = true,
         env = "ESPFLASH_SKIP_UPDATE_CHECK",
-        action
+        action,
+        value_parser = clap::builder::BoolishValueParser::new()
     )]
     skip_update_check: bool,
 }
