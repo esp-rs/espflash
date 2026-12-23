@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `save-image` rejects an ELF whose metadata names another chip than `--chip`, as `flash` does. `flash`, `flash --ram`, `save-image` and `monitor --elf` also reject an ELF for the wrong architecture (RISC-V or Xtensa), which covers applications without `esp-hal` metadata (#1208)
+- `ESPFLASH_SKIP_UPDATE_CHECK` accepts `1`/`0`, `yes`/`no` and `on`/`off`, not only `true`/`false` (#1207)
 - `--min-chip-rev` rejects minor versions above 99 and revisions above 655.35, instead of overflowing to another revision, e.g. `700.0` to v44.64, or panicking in debug builds (#1206)
 - A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)
 - `write-bin --monitor` uses the ELF given with `--elf` to resolve addresses, instead of ignoring it, and checks that it matches the connected chip. `flash --monitor` warns that `--elf` is ignored, as the monitor uses the flashed image (#1192)
@@ -85,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A flash stub that is still running, e.g. after `--after no-reset-no-stub`, is detected when connecting and used like esptool does, also with `--no-stub`. espflash used to upload the stub again, and with `--no-stub` failed with "expected response of at least 20 bytes, received 18 bytes" (#1129)
 - With `--non-interactive` and no port given, the only port that matches a known dev board or a configured USB device is used, as without `--non-interactive`. It used to fail whenever more than one port was detected. Without such a port, it fails instead of asking to confirm a single unknown port (#1129)
 - The hard reset after an operation resets the chip over a UART port also when it was not reset before, e.g. with `--before no-reset`. With DTR still asserted from opening the port, pulsing RTS did not reset the chip, which stayed in the bootloader (#1129)
+- `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting, instead of resetting the device into the bootloader and then failing (#1197)
+- `cargo espflash flash` builds the project and checks the image and the arguments before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 
 ### Removed
 

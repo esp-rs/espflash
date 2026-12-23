@@ -2,7 +2,14 @@
 
 #[cfg(feature = "serialport")]
 use std::fmt::{Display, Formatter};
-use std::{array::TryFromSliceError, io, num::ParseIntError, ops::Range, str::Utf8Error};
+use std::{
+    array::TryFromSliceError,
+    io,
+    num::ParseIntError,
+    ops::Range,
+    path::PathBuf,
+    str::Utf8Error,
+};
 
 use miette::Diagnostic;
 #[cfg(feature = "serialport")]
@@ -287,6 +294,14 @@ pub enum Error {
         help("Try running `cargo clean` and rebuilding the image")
     )]
     InvalidElf(#[source] CoreError),
+
+    /// Provided file is not a valid 32-bit ELF file
+    #[error("{0} is not a valid 32-bit ELF file")]
+    #[diagnostic(
+        code(espflash::not_an_elf),
+        help("If this is a raw binary, use `write-bin` to write it to flash")
+    )]
+    NotAnElf(PathBuf, #[source] CoreError),
 
     /// Supplied ELF image contains an invalid application descriptor
     #[error("Supplied ELF image contains an invalid application descriptor")]
