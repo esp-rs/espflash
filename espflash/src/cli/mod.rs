@@ -645,31 +645,19 @@ pub fn completions(args: &CompletionsArgs, app: &mut clap::Command, bin_name: &s
 
 /// Parses chip revision from string to major * 100 + minor format
 pub fn parse_chip_rev(chip_rev: &str) -> Result<u16> {
-    let mut split = chip_rev.split('.');
-
-    let parse_or_error = |value: Option<&str>| {
-        value
-            .ok_or_else(|| Error::ParseChipRevError {
+    chip_rev
+        .split_once('.')
+        .and_then(|(major, minor)| {
+            let major: u16 = major.parse().ok()?;
+            let minor = minor.parse().ok().filter(|&minor| minor <= 99)?;
+            major.checked_mul(100)?.checked_add(minor)
+        })
+        .ok_or_else(|| {
+            Error::ParseChipRevError {
                 chip_rev: chip_rev.to_string(),
-            })
-            .and_then(|v| {
-                v.parse::<u16>().map_err(|_| Error::ParseChipRevError {
-                    chip_rev: chip_rev.to_string(),
-                })
-            })
-    };
-
-    let major = parse_or_error(split.next())?;
-    let minor = parse_or_error(split.next())?;
-
-    if split.next().is_some() {
-        return Err(Error::ParseChipRevError {
-            chip_rev: chip_rev.to_string(),
-        }
-        .into());
-    }
-
-    Ok(major * 100 + minor)
+            }
+            .into()
+        })
 }
 
 /// Print information about a chip
@@ -1974,5 +1962,16 @@ mod test {
         assert!(check_output_file(&dir).is_err());
         assert!(check_output_file(&dir.join("out.bin")).is_ok());
         assert!(check_output_file(Path::new("out.bin")).is_ok());
+    }
+
+    #[test]
+    fn parse_chip_rev_rejects_revisions_it_cannot_encode() {
+        for (chip_rev, expected) in [("0.0", 0), ("3.1", 301), ("1.99", 199), ("655.35", 65535)] {
+            assert_eq!(parse_chip_rev(chip_rev).unwrap(), expected, "{chip_rev}");
+        }
+
+        for chip_rev in ["1.100", "655.36", "656.0", "700.0", "1", "1.", "1.2.3"] {
+            assert!(parse_chip_rev(chip_rev).is_err(), "{chip_rev}");
+        }
     }
 }
