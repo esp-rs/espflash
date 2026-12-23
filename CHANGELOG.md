@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `write-bin --flash-size` (#1188)
 - `Flasher::uses_stub` returns whether the flash stub is in use (#1129)
 - `--wait` flag to wait for the serial port to appear instead of failing when it is not present (#1116)
 - `--no-verify` and `--no-skip` flags for `write-bin` (#1117)
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In Secure Download Mode, writes past 2 MB work with the flash size from `--flash-size` or the configuration file, and without one they fail before anything is written (#1188)
 - `ESPFLASH_SKIP_UPDATE_CHECK` accepts `1`/`0`, `yes`/`no` and `on`/`off`, not only `true`/`false` (#1207)
 - `--min-chip-rev` rejects minor versions above 99 and revisions above 655.35, instead of overflowing to another revision, e.g. `700.0` to v44.64, or panicking in debug builds (#1206)
 - A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)

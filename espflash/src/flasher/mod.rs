@@ -53,6 +53,9 @@ pub(crate) const TRY_SPI_PARAMS: [SpiAttachParams; 2] =
 
 #[cfg(feature = "serialport")]
 pub(crate) const FLASH_SECTOR_SIZE: usize = 0x1000;
+/// Flash size the ROM loader assumes until it receives `SPI_SET_PARAMS`
+#[cfg(feature = "serialport")]
+const ROM_DEFAULT_FLASH_SIZE: u32 = 2 * 1024 * 1024;
 pub(crate) const FLASH_WRITE_SIZE: usize = 0x400;
 pub(crate) const STUB_FLASH_WRITE_SIZE: usize = 0x4000;
 /// Highest baud rate the ROM loaders receive reliably. Through a CP2102N, the
@@ -991,16 +994,7 @@ impl Flasher {
                 self.flash_size = flash_size_from_id(flash_id);
                 self.spi_params = spi_params;
 
-                let spi_set_params =
-                    SpiSetParams::default(self.flash_size.unwrap_or_default().size());
-                self.connection.with_timeout(
-                    CommandType::SpiSetParams.timeout(),
-                    |connection| {
-                        connection.command(Command::SpiSetParams {
-                            spi_params: spi_set_params,
-                        })
-                    },
-                )?;
+                self.set_spi_params(self.flash_size.unwrap_or_default())?;
 
                 return Ok(());
             }
@@ -1045,6 +1039,43 @@ impl Flasher {
                     size,
                     flash_size,
                 })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells the loader how large the flash is, so that it accepts accesses up
+    /// to that size.
+    fn set_spi_params(&mut self, flash_size: FlashSize) -> Result<(), Error> {
+        let spi_params = SpiSetParams::default(flash_size.size());
+        self.connection
+            .with_timeout(CommandType::SpiSetParams.timeout(), |connection| {
+                connection.command(Command::SpiSetParams { spi_params })
+            })?;
+        Ok(())
+    }
+
+    /// In Secure Download Mode the flash size can't be detected, so without one
+    /// from the user the ROM loader rejects writes past its default.
+    fn check_sdm_flash_size(&self, segments: &[Segment<'_>]) -> Result<(), Error> {
+        if self.connection.secure_download_mode
+            && self.flash_size.is_none()
+            && segments.iter().any(|segment| {
+                u64::from(segment.addr) + u64::from(segment.size())
+                    > u64::from(ROM_DEFAULT_FLASH_SIZE)
+            })
+        {
+            return Err(Error::SecureDownloadFlashSizeRequired);
+        }
+        Ok(())
+    }
+
+    /// Sends the user's flash size in Secure Download Mode, where
+    /// autodetection, which otherwise sends it, is skipped.
+    fn set_sdm_spi_params(&mut self) -> Result<(), Error> {
+        match self.flash_size {
+            Some(flash_size) if self.connection.secure_download_mode => {
+                self.set_spi_params(flash_size)
             }
             _ => Ok(()),
         }
@@ -1304,6 +1335,7 @@ impl Flasher {
         for segment in &segments {
             self.check_flash_region(segment.addr, segment.size())?;
         }
+        self.check_sdm_flash_size(&segments)?;
 
         let (mut verify, mut skip) = (self.verify, self.skip);
 
@@ -1316,6 +1348,7 @@ impl Flasher {
             .chip
             .flash_target(self.spi_params, self.use_stub, verify, skip);
         target.begin(&mut self.connection).flashing()?;
+        self.set_sdm_spi_params().flashing()?;
 
         for segment in segments {
             target
@@ -1367,6 +1400,7 @@ impl Flasher {
         for segment in segments {
             self.check_flash_region(segment.addr, segment.size())?;
         }
+        self.check_sdm_flash_size(segments)?;
 
         let (mut verify, mut skip) = (self.verify, self.skip);
 
@@ -1380,6 +1414,7 @@ impl Flasher {
             .flash_target(self.spi_params, self.use_stub, verify, skip);
 
         target.begin(&mut self.connection).flashing()?;
+        self.set_sdm_spi_params().flashing()?;
 
         for segment in segments {
             target.write_segment(&mut self.connection, segment.borrow(), progress)?;
@@ -1771,6 +1806,37 @@ mod tests {
         }
     }
 
+    fn connection(host_port: Port) -> Connection {
+        let port_info = UsbPortInfo {
+            vid: 0,
+            pid: 0,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        };
+        Connection::new(
+            host_port,
+            port_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::NoReset,
+            115_200,
+        )
+    }
+
+    /// An ESP32 flasher that uses the ROM loader.
+    fn flasher(connection: Connection, flash_size: Option<FlashSize>) -> Flasher {
+        Flasher {
+            connection,
+            chip: Chip::Esp32,
+            chip_revision: None,
+            flash_size,
+            spi_params: SpiAttachParams::default(),
+            use_stub: false,
+            verify: false,
+            skip: false,
+        }
+    }
+
     /// Runs `detect_sdm` against a device that rejects `GetSecurityInfo`, as
     /// the ESP32 ROM loader does, and then runs `read_reg`.
     fn detect_sdm_with(
@@ -1779,20 +1845,7 @@ mod tests {
         let (mut device_port, host_port) = Port::pair().unwrap();
         // Outlasts the host draining a rejection before its next command
         device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
-        let port_info = UsbPortInfo {
-            vid: 0,
-            pid: 0,
-            serial_number: None,
-            manufacturer: None,
-            product: None,
-        };
-        let mut connection = Connection::new(
-            host_port,
-            port_info,
-            ResetAfterOperation::HardReset,
-            ResetBeforeOperation::NoReset,
-            115_200,
-        );
+        let mut connection = connection(host_port);
         // The thread returns its port to keep it open until detection finishes
         let device = thread::spawn(move || {
             reject(&mut device_port);
@@ -1803,6 +1856,68 @@ mod tests {
         let result = detect_sdm(&mut connection);
         drop(device.join().unwrap());
         (result, connection.secure_download_mode)
+    }
+
+    #[test]
+    fn secure_download_mode_needs_a_flash_size_past_2mb() {
+        // `write_bins_to_flash` must fail before it sends anything
+        let (_device, host_port) = Port::pair().unwrap();
+        let mut connection = connection(host_port);
+        connection.secure_download_mode = true;
+        let mut flasher = flasher(connection, None);
+
+        let segments = [Segment {
+            addr: 0x20_0000,
+            data: Cow::Borrowed(&[0; 4]),
+        }];
+        let result = flasher.write_bins_to_flash(&segments, &mut DefaultProgressCallback);
+        assert!(
+            matches!(result, Err(Error::SecureDownloadFlashSizeRequired)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn secure_download_mode_sends_the_flash_size() {
+        let (mut device_port, host_port) = Port::pair().unwrap();
+        let mut connection = connection(host_port);
+        connection.secure_download_mode = true;
+        let mut flasher = flasher(connection, Some(FlashSize::_4Mb));
+
+        // Answers commands until `SPI_SET_PARAMS` and returns that frame
+        let device = thread::spawn(move || {
+            loop {
+                let mut frame = Vec::new();
+                while frame.iter().filter(|&&byte| byte == 0xc0).count() < 2 {
+                    let mut byte = [0];
+                    device_port.read_exact(&mut byte).unwrap();
+                    frame.push(byte[0]);
+                }
+                let spi_set_params = frame[2] == CommandType::SpiSetParams as u8;
+                let ty = if spi_set_params {
+                    CommandType::SpiSetParams
+                } else {
+                    CommandType::SpiAttach
+                };
+                device_port.write_all(&response(ty, 0, 0)).unwrap();
+                if spi_set_params {
+                    return frame;
+                }
+            }
+        });
+
+        // Nothing answers the flash commands that follow
+        let _ = flasher.write_bins_to_flash(
+            &[Segment {
+                addr: 0x20_0000,
+                data: Cow::Borrowed(&[0; 4]),
+            }],
+            &mut DefaultProgressCallback,
+        );
+
+        let frame = device.join().unwrap();
+        // Delimiter, 8 byte header, then `fl_id` and `total_size`
+        assert_eq!(frame[13..17], (4 * 1024 * 1024u32).to_le_bytes());
     }
 
     #[test]

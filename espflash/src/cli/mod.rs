@@ -402,6 +402,9 @@ pub struct WriteBinArgs {
     /// Connection configuration
     #[clap(flatten)]
     connect_args: ConnectArgs,
+    /// Flash size of the target
+    #[arg(short = 's', long, value_name = "SIZE", value_enum)]
+    pub flash_size: Option<FlashSize>,
     /// Don't verify the flash contents after writing
     #[arg(long)]
     pub no_verify: bool,
@@ -1451,6 +1454,9 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
     };
 
     let mut flasher = connect(&args.connect_args, config, args.no_verify, args.no_skip)?;
+    if let Some(flash_size) = args.flash_size.or(config.project_config.flash.size) {
+        flasher.set_flash_size(flash_size);
+    }
     let dev_info = print_board_info(&mut flasher)?;
 
     let chip = flasher.chip();
