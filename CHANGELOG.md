@@ -31,12 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `hold-in-reset` help and log message say what it does: it resets the device into its ROM bootloader and leaves it there (#1127)
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
-- Update `esp-idf-part` to 0.7, which parses and validates partition tables like `gen_esp32part.py` of ESP-IDF. Its types are part of the public API, e.g. in `cli::parse_partition_table` and `IdfBootloaderFormat::partition_table` (#1165)
 - With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
 
 ### Fixed
 
 - The error for an unsupported flash frequency uses the CLI name and lists the frequencies the chip supports. With `--chip`, `flash` checks the frequency of ESP-IDF images before connecting (#1198)
+- `ESPFLASH_SKIP_UPDATE_CHECK` accepts `1`/`0`, `yes`/`no` and `on`/`off`, not only `true`/`false` (#1207)
+- `--min-chip-rev` rejects minor versions above 99 and revisions above 655.35, instead of overflowing to another revision, e.g. `700.0` to v44.64, or panicking in debug builds (#1206)
 - A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)
 - `write-bin --monitor` uses the ELF given with `--elf` to resolve addresses, instead of ignoring it, and checks that it matches the connected chip. `flash --monitor` warns that `--elf` is ignored, as the monitor uses the flashed image (#1192)
 - `read-flash --block-size` above 0x1000 is rejected when parsing the arguments, also with `--no-stub`, where it had no effect, instead of failing after connecting with `Other (0x0)` from the flash stub. `Flasher::read_flash` returns the new `Error::ReadBlockSizeTooLarge` for it. With `--no-stub`, any other non-default `--block-size` logs a warning that it has no effect (#1196)
@@ -47,8 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `flash --ram` sets the baud rate back to 115,200 before starting the image, so a RAM application that keeps the UART configuration prints at the monitor's baud rate instead of the flashing one. The monitor no longer switches a 26 MHz ESP32-C2 to 74,880 baud after `flash --ram`, which does not reset the chip (#1168)
 - `board-info`, `flash` and other commands that print the board information no longer fail in Secure Download Mode on ESP32-C3, ESP32-C6, ESP32-S2 and ESP32-S3. Like esptool, they omit the chip features there (#1163)
 - A bootloader file that cannot be read is reported as a file open error with its path, instead of a connection error (#1162)
-- With `--partition-table-offset`, CSV partitions without an offset start after the partition table instead of at 0x9000 (#1165)
-- Partition tables with subtypes unknown to `esp-idf-part`, e.g. the TEE subtypes of ESP-IDF, no longer panic (#1165)
 - ESP-IDF images for the ESP32-S31 with 32 KB MMU pages, which ESP-IDF uses at its default 2 MB flash size, are accepted instead of being rejected as an invalid application descriptor (#1160)
 - `list-ports` no longer lists every port twice on macOS, as `/dev/cu.*` and `/dev/tty.*`, unless `--list-all-ports` is given (#1156)
 - Hard and watchdog resets clear the force download boot flag first, as esptool does on the ESP32-S3, so a device whose firmware rebooted into download mode over USB boots its application instead of staying in download mode (#1150)
@@ -87,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A flash stub that is still running, e.g. after `--after no-reset-no-stub`, is detected when connecting and used like esptool does, also with `--no-stub`. espflash used to upload the stub again, and with `--no-stub` failed with "expected response of at least 20 bytes, received 18 bytes" (#1129)
 - With `--non-interactive` and no port given, the only port that matches a known dev board or a configured USB device is used, as without `--non-interactive`. It used to fail whenever more than one port was detected. Without such a port, it fails instead of asking to confirm a single unknown port (#1129)
 - The hard reset after an operation resets the chip over a UART port also when it was not reset before, e.g. with `--before no-reset`. With DTR still asserted from opening the port, pulsing RTS did not reset the chip, which stayed in the bootloader (#1129)
+- `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting, instead of resetting the device into the bootloader and then failing (#1197)
+- `cargo espflash flash` builds the project and checks the image and the arguments before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 
 ### Removed
 
