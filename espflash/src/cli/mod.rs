@@ -1541,7 +1541,16 @@ fn ensure_elf_architecture(chip: Chip, elf: &[u8]) -> Result<()> {
 
     let expected = match chip {
         Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3 => Architecture::Xtensa,
-        _ => Architecture::Riscv32,
+        Chip::Esp32c2
+        | Chip::Esp32c3
+        | Chip::Esp32c5
+        | Chip::Esp32c6
+        | Chip::Esp32c61
+        | Chip::Esp32h2
+        | Chip::Esp32h21
+        | Chip::Esp32h4
+        | Chip::Esp32p4
+        | Chip::Esp32s31 => Architecture::Riscv32,
     };
     if elf.architecture() == expected {
         return Ok(());

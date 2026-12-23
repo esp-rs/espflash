@@ -382,7 +382,7 @@ pub enum Error {
     #[error("The firmware was built for {elf}, not for {detected}")]
     #[diagnostic(
         code(espflash::chip_mismatch),
-        help("Rebuild the firmware for {detected}, or select the chip it was built for")
+        help("Rebuild the firmware for {detected}, or use the firmware or board it was built for")
     )]
     FirmwareChipMismatch {
         /// Chip which the ELF file was built for
@@ -395,7 +395,7 @@ pub enum Error {
     #[error("The firmware was built for {elf}, but the {chip} has {expected} cores")]
     #[diagnostic(
         code(espflash::architecture_mismatch),
-        help("Rebuild the firmware for {chip}, or select the chip it was built for")
+        help("Rebuild the firmware for {chip}, or use the firmware or board it was built for")
     )]
     FirmwareArchitectureMismatch {
         /// Architecture which the ELF file was built for
