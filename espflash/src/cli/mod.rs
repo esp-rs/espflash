@@ -1634,9 +1634,9 @@ mod test {
 
     #[test]
     fn test_no_reset_no_sync_requires_chip() {
-        // Without --chip, the error must come from argument parsing, before any port
-        // is opened: Flasher::connect would only report it after timing out on the
-        // Secure Download Mode probe.
+        // Without --chip, the error must come from argument parsing, before any
+        // port is opened: Flasher::connect only checks it after probing the
+        // device, and reports a connection error if the device does not answer.
         let err = ConnectTestParser::try_parse_from(["command", "--before", "no-reset-no-sync"])
             .err()
             .expect("--before no-reset-no-sync without --chip must be rejected");
