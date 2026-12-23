@@ -261,9 +261,10 @@ pub enum Error {
         found_minor: u16,
     },
 
-    /// Failed to parse chip revision due to invalid format
+    /// Failed to parse chip revision due to invalid format or an out of range
+    /// value
     #[error(
-        "Failed to parse chip revision: {chip_rev}. Chip revision must be in the format `major.minor`"
+        "Failed to parse chip revision: {chip_rev}. Chip revision must be in the format `major.minor`, up to 655.35, with a minor version of at most 99"
     )]
     #[diagnostic(code(espflash::cli::parse_chip_rev_error))]
     ParseChipRevError {
