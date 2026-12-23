@@ -377,19 +377,32 @@ pub enum Error {
         flash_size: FlashSize,
     },
 
-    /// Firmware was built for a chip other than what was detected
-    #[error("The firmware was built for {elf}, but the detected chip is {detected}")]
+    /// Firmware was built for a chip other than the detected or given one
+    #[error("The firmware was built for {elf}, not for {detected}")]
     #[diagnostic(
         code(espflash::chip_mismatch),
-        help(
-            "Ensure that the device is connected and your host recognizes the serial adapter. (File {elf}, detected chip is {detected})"
-        )
+        help("Rebuild the firmware for {detected}, or select the chip it was built for")
     )]
     FirmwareChipMismatch {
         /// Chip which the ELF file was built for
         elf: String,
-        /// Chip which was detected
+        /// Chip which was detected, or given with `--chip`
         detected: Chip,
+    },
+
+    /// Firmware was built for an architecture other than the one of the chip
+    #[error("The firmware was built for {elf}, but the {chip} has {expected} cores")]
+    #[diagnostic(
+        code(espflash::architecture_mismatch),
+        help("Rebuild the firmware for {chip}, or select the chip it was built for")
+    )]
+    FirmwareArchitectureMismatch {
+        /// Architecture which the ELF file was built for
+        elf: String,
+        /// Chip which was detected, or given with `--chip`
+        chip: Chip,
+        /// Architecture of the chip
+        expected: String,
     },
 
     /// The partition table does not fit into the flash

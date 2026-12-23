@@ -29,6 +29,7 @@ use esp_idf_part::{DataType, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
+use object::{Architecture, Object};
 use serde::{Deserialize, Serialize};
 use serialport::{FlowControl, SerialPortInfo, SerialPortType, UsbPortInfo};
 
@@ -1518,7 +1519,15 @@ pub fn hold_in_reset(args: ConnectArgs, config: &Config) -> Result<()> {
 }
 
 /// Ensures the chip is compatible with the ELF file.
+///
+/// The machine type of the ELF file must match the architecture of the chip.
+/// If the ELF file names the chip it was built for, as `esp-hal` applications
+/// do, that must match too.
 pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
+    if let Some(elf) = elf {
+        ensure_elf_architecture(chip, elf)?;
+    }
+
     let metadata = Metadata::from_bytes(elf);
     let Some(elf_chip) = metadata.chip_name() else {
         // No chip name in the ELF, assume compatible
@@ -1533,6 +1542,34 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
         }
         .into()),
     }
+}
+
+/// Ensures the ELF file was built for the architecture of the chip.
+fn ensure_elf_architecture(chip: Chip, elf: &[u8]) -> Result<()> {
+    // A file that isn't an ELF gets its own error when the image is built
+    let Ok(elf) = object::File::parse(elf) else {
+        return Ok(());
+    };
+
+    let expected = match chip {
+        Chip::Esp32 | Chip::Esp32s2 | Chip::Esp32s3 => Architecture::Xtensa,
+        _ => Architecture::Riscv32,
+    };
+    if elf.architecture() == expected {
+        return Ok(());
+    }
+
+    let name = |architecture| match architecture {
+        Architecture::Riscv32 => "RISC-V".to_string(),
+        Architecture::Xtensa => "Xtensa".to_string(),
+        other => format!("{other:?}"),
+    };
+    Err(Error::FirmwareArchitectureMismatch {
+        elf: name(elf.architecture()),
+        chip,
+        expected: name(expected),
+    }
+    .into())
 }
 
 /// Checks that the header of an ESP-IDF image can describe the flash size
@@ -1756,6 +1793,41 @@ mod test {
         }
         let args = ReadFlashTestParser::parse_from(["read-flash", "0", "0x1000", "out.bin"]).args;
         assert_eq!(args.block_size, 0x1000);
+    }
+
+    #[test]
+    fn test_ensure_chip_compatibility() {
+        let error_code = |chip, elf| {
+            let elf = fs::read(Path::new("tests/data").join(elf)).unwrap();
+            ensure_chip_compatibility(chip, Some(&elf))
+                .err()
+                .map(|e| e.code().unwrap().to_string())
+        };
+        let chip_mismatch = Some("espflash::chip_mismatch".to_string());
+        let architecture_mismatch = Some("espflash::architecture_mismatch".to_string());
+
+        // An `esp-hal` application names its chip
+        let elf = "esp_hal_direct_boot_c6.elf";
+        assert_eq!(error_code(Chip::Esp32c6, elf), None);
+        assert_eq!(error_code(Chip::Esp32h2, elf), chip_mismatch);
+        assert_eq!(error_code(Chip::Esp32s3, elf), architecture_mismatch);
+
+        let elf = "esp_hal_direct_boot_s3.elf";
+        assert_eq!(error_code(Chip::Esp32s3, elf), None);
+        assert_eq!(error_code(Chip::Esp32s2, elf), chip_mismatch);
+        assert_eq!(error_code(Chip::Esp32c6, elf), architecture_mismatch);
+
+        // An ESP-IDF application doesn't, only its machine type can be checked
+        let elf = "esp_idf_firmware_c6.elf";
+        assert_eq!(error_code(Chip::Esp32c6, elf), None);
+        assert_eq!(error_code(Chip::Esp32h2, elf), None);
+        for chip in [Chip::Esp32, Chip::Esp32s2, Chip::Esp32s3] {
+            assert_eq!(error_code(chip, elf), architecture_mismatch);
+        }
+
+        // Without an ELF file there is nothing to check
+        assert!(ensure_chip_compatibility(Chip::Esp32, None).is_ok());
+        assert!(ensure_chip_compatibility(Chip::Esp32, Some(b"not an ELF")).is_ok());
     }
 
     #[test]

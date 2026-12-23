@@ -659,6 +659,7 @@ fn save_image(args: SaveImageArgs, config: &Config) -> Result<()> {
 
     let build_ctx = build(&args.build_args, &cargo_config, args.save_image_args.chip)?;
     let elf_data = fs::read(&build_ctx.artifact_path).into_diagnostic()?;
+    ensure_chip_compatibility(args.save_image_args.chip, Some(elf_data.as_slice()))?;
 
     let format = resolve_image_format(args.format, config, &elf_data, true)?;
     check_idf_args(

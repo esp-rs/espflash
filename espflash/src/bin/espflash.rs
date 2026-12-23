@@ -383,6 +383,7 @@ fn save_image(args: SaveImageArgs, config: &Config) -> Result<()> {
     let elf_data = fs::read(&args.image)
         .into_diagnostic()
         .wrap_err_with(|| format!("Failed to open image {}", args.image.display()))?;
+    ensure_chip_compatibility(args.save_image_args.chip, Some(elf_data.as_slice()))?;
 
     let format = resolve_image_format(args.format, config, &elf_data, true)?;
     check_idf_args(
