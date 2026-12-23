@@ -198,17 +198,18 @@ pub struct FlashArgs {
 #[derive(Debug, Args)]
 #[non_exhaustive]
 pub struct PartitionTableArgs {
-    /// Optional output file name, if unset will output to stdout
-    #[arg(short = 'o', long, value_name = "FILE")]
+    /// Output file name for `--to-binary` or `--to-csv`, if unset will output
+    /// to stdout
+    #[arg(short = 'o', long, value_name = "FILE", requires = "format")]
     output: Option<PathBuf>,
     /// Input partition table
     #[arg(value_name = "FILE")]
     partition_table: PathBuf,
     /// Convert CSV partition table to binary representation
-    #[arg(long, conflicts_with = "to_csv")]
+    #[arg(long, conflicts_with = "to_csv", group = "format")]
     to_binary: bool,
     /// Convert binary partition table to CSV representation
-    #[arg(long, conflicts_with = "to_binary")]
+    #[arg(long, conflicts_with = "to_binary", group = "format")]
     to_csv: bool,
 }
 
@@ -1924,6 +1925,30 @@ mod test {
             assert_eq!(error.code().map(|c| c.to_string()).as_deref(), Some(code));
             assert!(error.help().is_some(), "{code} has no help");
         }
+    }
+
+    #[test]
+    fn partition_table_output_needs_a_format() {
+        use clap::error::ErrorKind;
+
+        #[derive(Debug, Parser)]
+        struct TestParser {
+            #[clap(flatten)]
+            args: PartitionTableArgs,
+        }
+        let parse = |command: &str| TestParser::try_parse_from(command.split_whitespace());
+
+        assert!(parse("partition-table in.csv").is_ok());
+        assert!(parse("partition-table --to-csv in.bin").is_ok());
+        assert!(parse("partition-table --to-csv -o out.csv in.bin").is_ok());
+        assert!(parse("partition-table --to-binary -o out.bin in.csv").is_ok());
+
+        let error = parse("partition-table -o out.csv in.bin").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(error.to_string().contains("<--to-binary|--to-csv>"));
+
+        let error = parse("partition-table --to-csv --to-binary in.bin").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]
