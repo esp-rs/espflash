@@ -58,7 +58,8 @@ enum CargoSubcommand {
             long,
             global = true,
             env = "ESPFLASH_SKIP_UPDATE_CHECK",
-            action
+            action,
+            value_parser = clap::builder::BoolishValueParser::new()
         )]
         skip_update_check: bool,
     },
@@ -286,6 +287,7 @@ struct BuildContext {
     pub artifact_path: PathBuf,
     pub bootloader_path: Option<PathBuf>,
     pub partition_table_path: Option<PathBuf>,
+    pub target: String,
 }
 
 fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
@@ -327,42 +329,12 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let metadata = PackageMetadata::load(&args.build_args.package)?;
     let cargo_config = CargoConfig::load(&metadata.workspace_root, &metadata.package_root);
 
-    let mut flasher = connect(
-        &args.connect_args,
-        config,
-        args.flash_args.no_verify,
-        args.flash_args.no_skip,
-    )?;
-
-    // If the user has provided a flash size via a command-line argument or
-    // config, we'll override the detected (or default) value with this.
-    if let Some(flash_size) = args.build_args.flash_config_args.flash_size {
-        flasher.set_flash_size(flash_size);
-    } else if let Some(flash_size) = config.project_config.flash.size {
-        flasher.set_flash_size(flash_size);
-    }
-
-    let chip = flasher.chip();
-    let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
-
-    let build_ctx =
-        build(&args.build_args, &cargo_config, chip).wrap_err("Failed to build project")?;
+    let build_ctx = build(&args.build_args, &cargo_config, args.connect_args.chip)
+        .wrap_err("Failed to build project")?;
 
     // Read the ELF data from the build path and load it to the target.
     let elf_data = fs::read(build_ctx.artifact_path.clone()).into_diagnostic()?;
     let format = resolve_image_format(args.format, config, &elf_data, args.force)?;
-
-    // Enforce minimum chip revision from ELF metadata (unless --force or secure
-    // download mode).
-    if !args.force && !flasher.secure_download_mode() {
-        let metadata_min_rev = Metadata::from_bytes(Some(elf_data.as_slice()))
-            .min_chip_revision()
-            .unwrap_or(0);
-        let effective_min_rev = args.flash_args.image.min_chip_rev.max(metadata_min_rev);
-        if effective_min_rev > 0 {
-            flasher.verify_minimum_revision(effective_min_rev)?;
-        }
-    }
 
     // A RAM image does not go through the second-stage bootloader
     if args.flash_args.image.check_app_descriptor
@@ -391,6 +363,40 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_args.erase_parts,
         &args.flash_args.erase_data_parts,
     )?;
+
+    let mut flasher = connect(
+        &args.connect_args,
+        config,
+        args.flash_args.no_verify,
+        args.flash_args.no_skip,
+    )?;
+
+    // If the user has provided a flash size via a command-line argument or
+    // config, we'll override the detected (or default) value with this.
+    if let Some(flash_size) = args.build_args.flash_config_args.flash_size {
+        flasher.set_flash_size(flash_size);
+    } else if let Some(flash_size) = config.project_config.flash.size {
+        flasher.set_flash_size(flash_size);
+    }
+
+    let chip = flasher.chip();
+    if !chip.supports_build_target(&build_ctx.target) {
+        return Err(UnsupportedTargetError::new(&build_ctx.target, chip).into());
+    }
+
+    let target_xtal_freq = chip.xtal_frequency(flasher.connection())?;
+
+    // Enforce minimum chip revision from ELF metadata (unless --force or secure
+    // download mode).
+    if !args.force && !flasher.secure_download_mode() {
+        let metadata_min_rev = Metadata::from_bytes(Some(elf_data.as_slice()))
+            .min_chip_revision()
+            .unwrap_or(0);
+        let effective_min_rev = args.flash_args.image.min_chip_rev.max(metadata_min_rev);
+        if effective_min_rev > 0 {
+            flasher.verify_minimum_revision(effective_min_rev)?;
+        }
+    }
 
     let dev_info = print_board_info(&mut flasher)?;
     let detected_chip_revision = dev_info
@@ -470,7 +476,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
 fn build(
     build_options: &BuildArgs,
     cargo_config: &CargoConfig,
-    chip: Chip,
+    chip: Option<Chip>,
 ) -> Result<BuildContext> {
     let target_env = std::env::var("CARGO_BUILD_TARGET");
     let target = build_options
@@ -478,7 +484,13 @@ fn build(
         .as_deref()
         .or_else(|| target_env.as_deref().ok())
         .or_else(|| cargo_config.target())
-        .ok_or_else(|| NoTargetError::new(Some(chip)))?;
+        .ok_or_else(|| NoTargetError::new(chip))?;
+
+    if let Some(chip) = chip
+        && !chip.supports_build_target(target)
+    {
+        return Err(UnsupportedTargetError::new(target, chip).into());
+    }
 
     let mut metadata_cmd = MetadataCommand::new();
     if build_options.no_default_features {
@@ -488,10 +500,6 @@ fn build(
         metadata_cmd.features(cargo_metadata::CargoOpt::SomeFeatures(features.clone()));
     }
     let metadata = metadata_cmd.exec().into_diagnostic()?;
-
-    if !chip.supports_build_target(target) {
-        return Err(UnsupportedTargetError::new(target, chip).into());
-    }
 
     // The 'build-std' unstable cargo feature is required to enable
     // cross-compilation for Xtensa targets. If it has not been set then we
@@ -648,6 +656,7 @@ fn build(
         artifact_path,
         bootloader_path,
         partition_table_path,
+        target: target.to_owned(),
     };
 
     Ok(build_ctx)
@@ -656,8 +665,9 @@ fn build(
 fn save_image(args: SaveImageArgs, config: &Config) -> Result<()> {
     let metadata = PackageMetadata::load(&args.build_args.package)?;
     let cargo_config = CargoConfig::load(&metadata.workspace_root, &metadata.package_root);
+    let chip = args.save_image_args.chip;
 
-    let build_ctx = build(&args.build_args, &cargo_config, args.save_image_args.chip)?;
+    let build_ctx = build(&args.build_args, &cargo_config, Some(chip))?;
     let elf_data = fs::read(&build_ctx.artifact_path).into_diagnostic()?;
 
     let format = resolve_image_format(args.format, config, &elf_data, true)?;

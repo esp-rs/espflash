@@ -423,6 +423,9 @@ impl Connection {
             ResetAfterOperation::HardReset | ResetAfterOperation::WatchdogReset
         ) {
             chip.clear_force_download_boot(self);
+            if self.is_using_usb_serial_jtag() {
+                chip.restore_clocks_before_reset(self);
+            }
         }
 
         match self.after_operation {
