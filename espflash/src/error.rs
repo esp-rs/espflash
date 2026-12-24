@@ -381,7 +381,7 @@ pub enum Error {
     #[diagnostic(
         code(espflash::secure_download_flash_size_required),
         help(
-            "The flash size can't be detected in Secure Download Mode, set it with `--flash-size` or in the configuration file"
+            "The flash size can't be detected in Secure Download Mode, set it with `--flash-size` or with `size` under `[flash]` in `espflash.toml`"
         )
     )]
     SecureDownloadFlashSizeRequired,
