@@ -793,7 +793,8 @@ fn ignored_elf_warning(elf: Option<&Path>, image: &Path, monitor: bool) -> Optio
 ///
 /// Monitoring without a reset must not reset the device when connecting
 /// either, so this selects `--before no-reset-no-sync`, which requires the
-/// chip to be given.
+/// chip to be given. Any other `--before` value than the default contradicts
+/// `--no-reset` and is an error.
 fn apply_monitor_no_reset(connect_args: &mut ConnectArgs, no_reset: bool) -> Result<()> {
     if !no_reset {
         return Ok(());
@@ -803,10 +804,14 @@ fn apply_monitor_no_reset(connect_args: &mut ConnectArgs, no_reset: bool) -> Res
         connect_args.before,
         ResetBeforeOperation::DefaultReset | ResetBeforeOperation::NoResetNoSync
     ) {
-        warn!(
-            "`--no-reset` does not reset the device, ignoring the pre-connection option '{:#?}'",
-            connect_args.before
-        );
+        let before = connect_args
+            .before
+            .to_possible_value()
+            .map(|value| value.get_name().to_string())
+            .unwrap_or_else(|| connect_args.before.to_string());
+        return Err(miette::miette!(
+            "`monitor --no-reset` implies `--before no-reset-no-sync` and cannot be used with `--before {before}`"
+        ));
     }
     connect_args.before = ResetBeforeOperation::NoResetNoSync;
 
@@ -1737,13 +1742,29 @@ mod test {
         apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
         assert_eq!(connect_args.before, ResetBeforeOperation::NoResetNoSync);
 
-        let args = MonitorTestParser::parse_from(
-            "monitor --no-reset --chip esp32c6 --before usb-reset".split_whitespace(),
-        )
-        .args;
-        let mut connect_args = args.connect_args.clone();
-        apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
-        assert_eq!(connect_args.before, ResetBeforeOperation::NoResetNoSync);
+        for before in ["default-reset", "no-reset-no-sync"] {
+            let command = format!("monitor --no-reset --chip esp32c6 --before {before}");
+            let args = MonitorTestParser::parse_from(command.split_whitespace()).args;
+            let mut connect_args = args.connect_args.clone();
+            apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
+            assert_eq!(connect_args.before, ResetBeforeOperation::NoResetNoSync);
+        }
+    }
+
+    #[test]
+    fn test_monitor_no_reset_rejects_conflicting_before() {
+        for before in ["usb-reset", "no-reset"] {
+            let command = format!("monitor --no-reset --chip esp32c6 --before {before}");
+            let args = MonitorTestParser::parse_from(command.split_whitespace()).args;
+            let mut connect_args = args.connect_args.clone();
+            let err =
+                apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("`--before {before}`")),
+                "{err}"
+            );
+            assert_eq!(connect_args.before, args.connect_args.before);
+        }
     }
 
     #[test]
