@@ -835,12 +835,16 @@ impl RomError {
     }
 }
 
-/// A command that the ROM loader does not support, e.g. in Secure Download
-/// Mode.
+/// A command that the ROM loader does not support.
 #[derive(Clone, Copy, Debug, Error)]
-#[error("The bootloader does not support the {0} command")]
 #[cfg(feature = "serialport")]
-pub(crate) struct UnsupportedCommand(pub(crate) CommandType);
+pub(crate) enum UnsupportedCommand {
+    #[error("The bootloader does not support the {0} command")]
+    Rom(CommandType),
+
+    #[error("The {0} command is not available in Secure Download Mode")]
+    SecureDownloadMode(CommandType),
+}
 
 /// Missing partition error.
 #[cfg(feature = "cli")]
