@@ -367,7 +367,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
             preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         }
 
-        let elfs = load_monitor_elfs(Some(elf_data.as_ref()), &monitor_args, &dev_info)?;
+        let elfs = load_monitor_elfs(Some(elf_data.as_ref()), &monitor_args, Some(&dev_info))?;
         let elf_refs = elfs.refs();
 
         monitor(

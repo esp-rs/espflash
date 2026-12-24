@@ -603,8 +603,17 @@ impl Flasher {
         }
         let use_stub = use_stub || stub_running;
 
+        // A running application does not answer the loader's commands, so a
+        // connection that only listens to it sends none.
+        let skip_loader_reads = connection.before_operation()
+            == ResetBeforeOperation::NoResetNoSync
+            && connection.listen_only;
+
         // The stub does not run in Secure Download Mode
-        if !stub_running && let Err(e) = detect_sdm(&mut connection) {
+        if !stub_running
+            && !skip_loader_reads
+            && let Err(e) = detect_sdm(&mut connection)
+        {
             return Err(Box::new((e, connection)));
         }
 
@@ -632,7 +641,7 @@ impl Flasher {
             return Err(Box::new((Error::ChipNotProvided, connection)));
         };
 
-        let chip_revision = if !connection.secure_download_mode {
+        let chip_revision = if !connection.secure_download_mode && !skip_loader_reads {
             match detected_chip.revision(&mut connection) {
                 Ok((major, minor)) => {
                     debug!("Detected chip revision: v{major}.{minor}");
@@ -1837,6 +1846,73 @@ mod tests {
             "expected a ROM error, got {result:?}"
         );
         assert!(!sdm);
+    }
+
+    /// Connects with `--before no-reset-no-sync` to a device that answers
+    /// nothing, like a running application, and returns the result and the
+    /// number of bytes the device received.
+    fn connect_to_silent_device(listen_only: bool) -> (Result<(), Error>, usize) {
+        let (mut device_port, host_port) = Port::pair().unwrap();
+        device_port.set_timeout(Duration::from_millis(100)).unwrap();
+        let port_info = UsbPortInfo {
+            vid: 0,
+            pid: 0,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        };
+        let mut connection = Connection::new(
+            host_port,
+            port_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::NoResetNoSync,
+            115_200,
+        );
+        connection.listen_only = listen_only;
+
+        // The thread counts what arrives while the host is connecting
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let device = thread::spawn(move || {
+            let mut received = 0;
+            let mut buffer = [0; 256];
+            while stopped.try_recv().is_err() {
+                received += device_port.read(&mut buffer).unwrap_or(0);
+            }
+            received
+        });
+
+        let result = Flasher::connect(connection, false, false, false, Some(Chip::Esp32c6), None);
+        // Keeps the port open until the device has read everything
+        thread::sleep(Duration::from_millis(300));
+        stop.send(()).unwrap();
+        let received = device.join().unwrap();
+
+        let result = result.map(|flasher| {
+            assert_eq!(flasher.chip, Chip::Esp32c6);
+            assert_eq!(flasher.chip_revision, None);
+        });
+        (result, received)
+    }
+
+    #[test]
+    fn listening_connection_sends_no_loader_commands() {
+        let (result, received) = connect_to_silent_device(true);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(received, 0);
+    }
+
+    #[test]
+    fn no_sync_connection_still_sends_loader_commands() {
+        let (result, received) = connect_to_silent_device(false);
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Connection(err))
+                    if matches!(err.downcast_ref(), Some(ConnectionError::Timeout(_)))
+            ),
+            "expected a timeout, got {result:?}"
+        );
+        assert!(received > 0);
     }
 
     #[test]

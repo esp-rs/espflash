@@ -240,6 +240,10 @@ pub struct Connection {
     /// running, e.g. after `--after no-reset-no-stub`, instead of the ROM
     /// loader.
     pub(crate) stub_running: bool,
+    /// Whether the connection is only used to listen to a running
+    /// application, as `monitor --no-reset` does. No loader commands are sent
+    /// when connecting.
+    pub(crate) listen_only: bool,
     pub(crate) baud: u32,
 }
 
@@ -260,6 +264,7 @@ impl Connection {
             before_operation,
             secure_download_mode: false,
             stub_running: false,
+            listen_only: false,
             baud,
         }
     }

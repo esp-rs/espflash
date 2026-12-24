@@ -118,7 +118,12 @@ For more information, please refer [here](https://github.com/esp-rs/espflash/iss
 espflash monitor --no-reset --chip esp32c6
 ```
 
-`--no-reset` implies `--before no-reset-no-sync`, which skips the reset and the synchronization when connecting and therefore needs `--chip`. With `flash --monitor`, `--no-reset` only skips the reset after flashing, and only together with `--non-interactive`.
+`--no-reset` implies `--before no-reset-no-sync`, which skips the reset and the synchronization when connecting and therefore needs `--chip`. Nothing is read from the device, so:
+
+- ROM addresses are only resolved when the ROM ELF is given with `--rom-elf`.
+- The crystal frequency is not detected. An ESP32-C2 with a 26 MHz crystal needs `--monitor-baud 74880`.
+
+With `flash --monitor`, `--no-reset` only skips the reset after flashing, and only together with `--non-interactive`.
 
 ### Cargo Runner
 

@@ -334,9 +334,11 @@ pub struct MonitorConfigArgs {
     /// Do not reset the device before monitoring
     ///
     /// With `monitor`, the device is not reset at all: this implies `--before
-    /// no-reset-no-sync`, which requires `--chip`. With `flash --monitor`, only
-    /// the reset after flashing is skipped, and only together with
-    /// `--non-interactive`.
+    /// no-reset-no-sync`, which requires `--chip`. Nothing is read from the
+    /// device, so ROM addresses are only resolved with `--rom-elf`, and an
+    /// ESP32-C2 with a 26 MHz crystal needs `--monitor-baud 74880`. With
+    /// `flash --monitor`, only the reset after flashing is skipped, and only
+    /// together with `--non-interactive`.
     #[arg(long)]
     pub no_reset: bool,
     /// The encoding of the target's serial output.
@@ -467,8 +469,22 @@ pub fn connect(
     no_verify: bool,
     no_skip: bool,
 ) -> Result<Flasher> {
-    if args.before == ResetBeforeOperation::NoReset
-        || args.before == ResetBeforeOperation::NoResetNoSync
+    connect_with(args, config, no_verify, no_skip, false)
+}
+
+/// Like [connect]. With `listen_only`, which needs `--before
+/// no-reset-no-sync`, the device is expected to run its application: no
+/// loader commands are sent to it.
+fn connect_with(
+    args: &ConnectArgs,
+    config: &Config,
+    no_verify: bool,
+    no_skip: bool,
+    listen_only: bool,
+) -> Result<Flasher> {
+    if !listen_only
+        && (args.before == ResetBeforeOperation::NoReset
+            || args.before == ResetBeforeOperation::NoResetNoSync)
     {
         warn!(
             "Pre-connection option '{:#?}' was selected. Connection may fail if the chip is not in bootloader or flasher stub mode.",
@@ -503,7 +519,7 @@ pub fn connect(
         _ => unreachable!(),
     };
 
-    let connection = Connection::new(
+    let mut connection = Connection::new(
         *Box::new(serial_port),
         port_info,
         args.after,
@@ -512,6 +528,7 @@ pub fn connect(
             .or(config.project_config.baudrate)
             .unwrap_or(115_200),
     );
+    connection.listen_only = listen_only;
     Ok(Flasher::connect(
         connection,
         !args.no_stub,
@@ -725,10 +742,13 @@ pub fn skip_monitor_reset_after_flash(flasher: &mut Flasher, monitor_args: &mut 
     }
 }
 
+/// Collects the ELF files the monitor resolves addresses with: the firmware,
+/// and the ROM given with `--rom-elf` or else the built-in one matching
+/// `dev_info`, if the device information was read.
 pub fn load_monitor_elfs<'a>(
     firmware_elf: Option<&'a [u8]>,
     monitor_args: &MonitorConfigArgs,
-    dev_info: &DeviceInfo,
+    dev_info: Option<&DeviceInfo>,
 ) -> Result<MonitorElfs<'a>> {
     let mut elfs = Vec::new();
 
@@ -738,7 +758,7 @@ pub fn load_monitor_elfs<'a>(
 
     if let Some(rom) = &monitor_args.rom_elf {
         elfs.push(Cow::Owned(fs::read(rom).into_diagnostic()?));
-    } else if let Some(rom) = dev_info.rom() {
+    } else if let Some(rom) = dev_info.and_then(DeviceInfo::rom) {
         elfs.push(Cow::Owned(rom));
     }
 
@@ -828,20 +848,27 @@ pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     debug!("The flash stub is not used by `monitor`, `--no-stub` has no effect");
     connect_args.no_stub = true;
     apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset)?;
+    // With `--no-reset` the application keeps running and does not answer the
+    // loader's commands, so nothing is read from the device.
+    let listen_only = args.monitor_args.no_reset;
     let firmware_elf = read_monitor_elf(&args.monitor_args)?;
-    let mut flasher = connect(&connect_args, config, true, true)?;
+    let mut flasher = connect_with(&connect_args, config, true, true, listen_only)?;
     let pid = flasher.connection().usb_pid();
 
     let chip = flasher.chip();
-    let dev_info = flasher.device_info()?;
+    let (dev_info, xtal_frequency) = if listen_only {
+        (None, chip.default_xtal_frequency())
+    } else {
+        let dev_info = flasher.device_info()?;
+        (Some(dev_info), chip.xtal_frequency(flasher.connection())?)
+    };
 
     ensure_chip_compatibility(chip, firmware_elf.as_deref())?;
 
     let mut monitor_args = args.monitor_args;
-    let xtal_frequency = chip.xtal_frequency(flasher.connection())?;
     preprocess_monitor_args(chip, xtal_frequency, &mut monitor_args);
 
-    let elfs = load_monitor_elfs(firmware_elf.as_deref(), &monitor_args, &dev_info)?;
+    let elfs = load_monitor_elfs(firmware_elf.as_deref(), &monitor_args, dev_info.as_ref())?;
     let elf_refs = elfs.refs();
 
     // UsbJtagSerialReset issues USB_UART_CHIP_RESET, which does not
@@ -1504,7 +1531,7 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
         preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
 
-        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, &dev_info)?;
+        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, Some(&dev_info))?;
         let elf_refs = elfs.refs();
 
         monitor(
