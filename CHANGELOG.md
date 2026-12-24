@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The update check queries crates.io at most once a day instead of on every command (#1147)
 - `image_format::idf::check_idf_bootloader` takes a `&[u8]` instead of a `&Vec<u8>` (#1154)
 - With `--baud` above 115,200, the flash stub is uploaded at the requested baud rate, capped at 921,600, instead of at 115,200, on all chips except the ESP32-C3, ESP32-H21 and ESP32-P4, which makes connecting over UART about 0.5 s faster (#1144)
+- `monitor --no-reset` no longer resets the device when connecting and sends no loader commands to it, so that a running application keeps running: it implies `--before no-reset-no-sync` and requires `--chip`, also without `--non-interactive`. The chip revision, the features and the crystal frequency are not read: ROM addresses are only resolved with `--rom-elf`, and an ESP32-C2 with a 26 MHz crystal needs `--monitor-baud 74880`. `monitor --non-interactive --no-reset` without `--chip`, which used to run, is now an error, as is `monitor --no-reset` with a `--before` other than `default-reset` or `no-reset-no-sync` (#1151)
+- `cli::load_monitor_elfs` takes an `Option<&DeviceInfo>` (#1151)
 
 ### Fixed
 

@@ -517,6 +517,7 @@ impl TestRunner {
             }
             self.test_watchdog_reset(chip)?;
             self.test_monitor(chip)?;
+            self.test_monitor_no_reset(chip)?;
         }
 
         log::info!("All tests completed successfully");
@@ -552,6 +553,7 @@ impl TestRunner {
             "flash" => self.test_flash(Some(chip), false),
             "direct-boot" => self.test_direct_boot(chip),
             "monitor" => self.test_monitor(chip),
+            "monitor-no-reset" => self.test_monitor_no_reset(chip),
             "watchdog-reset" => self.test_watchdog_reset(chip),
             "erase-flash" => self.test_erase_flash(),
             "erase-parts" => self.test_erase_parts(),
@@ -1686,6 +1688,35 @@ impl TestRunner {
             Some(&["Hello world!"]),
             self.timeout,
             "monitor",
+        )?;
+        Ok(())
+    }
+
+    /// Tests that `monitor --no-reset` shows the output of an application that
+    /// is already running, without resetting the device or reading from it.
+    ///
+    /// Not run in Secure Download Mode, where the ROM reboots into download
+    /// mode after flashing, so no application is running.
+    pub fn test_monitor_no_reset(&self, chip: &str) -> Result<()> {
+        let app = self.app(chip);
+        self.run_simple_transfer_command_test(
+            &["flash", "--non-interactive", &app],
+            Some(&["Flashing has completed!"]),
+            self.timeout,
+            "flash before monitor --no-reset",
+        )?;
+
+        let mut args = vec!["monitor", "--non-interactive", "--no-reset", "--chip", chip];
+        // The crystal frequency is not read from a running application, and
+        // the ESP32-C2 on the HIL rig has a 26 MHz crystal.
+        if chip == "esp32c2" {
+            args.extend(["--monitor-baud", "74880"]);
+        }
+        self.run_timed_command_test(
+            &args,
+            Some(&["Hello world!"]),
+            self.timeout,
+            "monitor --no-reset",
         )?;
         Ok(())
     }

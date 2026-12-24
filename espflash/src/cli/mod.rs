@@ -331,9 +331,14 @@ pub struct MonitorConfigArgs {
     /// try to use a matching built-in ROM
     #[arg(long, value_name = "FILE")]
     pub rom_elf: Option<PathBuf>,
-    /// Avoids restarting the device before monitoring
+    /// Do not reset the device before monitoring
     ///
-    /// Only valid when `non_interactive` is also set.
+    /// With `monitor`, the device is not reset at all: this implies `--before
+    /// no-reset-no-sync`, which requires `--chip`. Nothing is read from the
+    /// device, so ROM addresses are only resolved with `--rom-elf`, and an
+    /// ESP32-C2 with a 26 MHz crystal needs `--monitor-baud 74880`. With
+    /// `flash --monitor`, only the reset after flashing is skipped, and only
+    /// together with `--non-interactive`.
     #[arg(long)]
     pub no_reset: bool,
     /// The encoding of the target's serial output.
@@ -464,8 +469,22 @@ pub fn connect(
     no_verify: bool,
     no_skip: bool,
 ) -> Result<Flasher> {
-    if args.before == ResetBeforeOperation::NoReset
-        || args.before == ResetBeforeOperation::NoResetNoSync
+    connect_with(args, config, no_verify, no_skip, false)
+}
+
+/// Like [connect]. With `listen_only`, which needs `--before
+/// no-reset-no-sync`, the device is expected to run its application: no
+/// loader commands are sent to it.
+fn connect_with(
+    args: &ConnectArgs,
+    config: &Config,
+    no_verify: bool,
+    no_skip: bool,
+    listen_only: bool,
+) -> Result<Flasher> {
+    if !listen_only
+        && (args.before == ResetBeforeOperation::NoReset
+            || args.before == ResetBeforeOperation::NoResetNoSync)
     {
         warn!(
             "Pre-connection option '{:#?}' was selected. Connection may fail if the chip is not in bootloader or flasher stub mode.",
@@ -500,7 +519,7 @@ pub fn connect(
         _ => unreachable!(),
     };
 
-    let connection = Connection::new(
+    let mut connection = Connection::new(
         *Box::new(serial_port),
         port_info,
         args.after,
@@ -509,6 +528,7 @@ pub fn connect(
             .or(config.project_config.baudrate)
             .unwrap_or(115_200),
     );
+    connection.listen_only = listen_only;
     Ok(Flasher::connect(
         connection,
         !args.no_stub,
@@ -722,10 +742,13 @@ pub fn skip_monitor_reset_after_flash(flasher: &mut Flasher, monitor_args: &mut 
     }
 }
 
+/// Collects the ELF files the monitor resolves addresses with: the firmware,
+/// and the ROM given with `--rom-elf` or else the built-in one matching
+/// `dev_info`, if the device information was read.
 pub fn load_monitor_elfs<'a>(
     firmware_elf: Option<&'a [u8]>,
     monitor_args: &MonitorConfigArgs,
-    dev_info: &DeviceInfo,
+    dev_info: Option<&DeviceInfo>,
 ) -> Result<MonitorElfs<'a>> {
     let mut elfs = Vec::new();
 
@@ -735,7 +758,7 @@ pub fn load_monitor_elfs<'a>(
 
     if let Some(rom) = &monitor_args.rom_elf {
         elfs.push(Cow::Owned(fs::read(rom).into_diagnostic()?));
-    } else if let Some(rom) = dev_info.rom() {
+    } else if let Some(rom) = dev_info.and_then(DeviceInfo::rom) {
         elfs.push(Cow::Owned(rom));
     }
 
@@ -786,25 +809,66 @@ fn ignored_elf_warning(elf: Option<&Path>, image: &Path, monitor: bool) -> Optio
     })
 }
 
+/// Apply `--no-reset` of the `monitor` command to the connection arguments
+///
+/// Monitoring without a reset must not reset the device when connecting
+/// either, so this selects `--before no-reset-no-sync`, which requires the
+/// chip to be given. Any other `--before` value than the default contradicts
+/// `--no-reset` and is an error.
+fn apply_monitor_no_reset(connect_args: &mut ConnectArgs, no_reset: bool) -> Result<()> {
+    if !no_reset {
+        return Ok(());
+    }
+
+    if !matches!(
+        connect_args.before,
+        ResetBeforeOperation::DefaultReset | ResetBeforeOperation::NoResetNoSync
+    ) {
+        let before = connect_args
+            .before
+            .to_possible_value()
+            .map(|value| value.get_name().to_string())
+            .unwrap_or_else(|| connect_args.before.to_string());
+        return Err(miette::miette!(
+            "`monitor --no-reset` implies `--before no-reset-no-sync` and cannot be used with `--before {before}`"
+        ));
+    }
+    connect_args.before = ResetBeforeOperation::NoResetNoSync;
+
+    if connect_args.chip.is_none() {
+        return Err(Error::ChipNotProvided.into());
+    }
+
+    Ok(())
+}
+
 /// Open a serial monitor
 pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     let mut connect_args = args.connect_args.clone();
     debug!("The flash stub is not used by `monitor`, `--no-stub` has no effect");
     connect_args.no_stub = true;
+    apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset)?;
+    // With `--no-reset` the application keeps running and does not answer the
+    // loader's commands, so nothing is read from the device.
+    let listen_only = args.monitor_args.no_reset;
     let firmware_elf = read_monitor_elf(&args.monitor_args)?;
-    let mut flasher = connect(&connect_args, config, true, true)?;
+    let mut flasher = connect_with(&connect_args, config, true, true, listen_only)?;
     let pid = flasher.connection().usb_pid();
 
     let chip = flasher.chip();
-    let dev_info = flasher.device_info()?;
+    let (dev_info, xtal_frequency) = if listen_only {
+        (None, chip.default_xtal_frequency())
+    } else {
+        let dev_info = flasher.device_info()?;
+        (Some(dev_info), chip.xtal_frequency(flasher.connection())?)
+    };
 
     ensure_chip_compatibility(chip, firmware_elf.as_deref())?;
 
     let mut monitor_args = args.monitor_args;
-    let xtal_frequency = chip.xtal_frequency(flasher.connection())?;
     preprocess_monitor_args(chip, xtal_frequency, &mut monitor_args);
 
-    let elfs = load_monitor_elfs(firmware_elf.as_deref(), &monitor_args, &dev_info)?;
+    let elfs = load_monitor_elfs(firmware_elf.as_deref(), &monitor_args, dev_info.as_ref())?;
     let elf_refs = elfs.refs();
 
     // UsbJtagSerialReset issues USB_UART_CHIP_RESET, which does not
@@ -1467,7 +1531,7 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
         preprocess_monitor_args(chip, target_xtal_freq, &mut monitor_args);
         skip_monitor_reset_after_flash(&mut flasher, &mut monitor_args);
 
-        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, &dev_info)?;
+        let elfs = load_monitor_elfs(monitor_elf.as_deref(), &monitor_args, Some(&dev_info))?;
         let elf_refs = elfs.refs();
 
         monitor(
@@ -1688,6 +1752,61 @@ mod test {
         let iter = command.split_whitespace();
         let parser = TestParser::parse_from(iter);
         assert_eq!(parser.args.partition_table_offset, Some(0x8000));
+    }
+
+    #[derive(Parser)]
+    struct MonitorTestParser {
+        #[clap(flatten)]
+        args: MonitorArgs,
+    }
+
+    #[test]
+    fn test_monitor_no_reset_skips_connect_reset() {
+        let args =
+            MonitorTestParser::parse_from("monitor --no-reset --chip esp32c6".split_whitespace())
+                .args;
+        let mut connect_args = args.connect_args.clone();
+        apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
+        assert_eq!(connect_args.before, ResetBeforeOperation::NoResetNoSync);
+
+        for before in ["default-reset", "no-reset-no-sync"] {
+            let command = format!("monitor --no-reset --chip esp32c6 --before {before}");
+            let args = MonitorTestParser::parse_from(command.split_whitespace()).args;
+            let mut connect_args = args.connect_args.clone();
+            apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
+            assert_eq!(connect_args.before, ResetBeforeOperation::NoResetNoSync);
+        }
+    }
+
+    #[test]
+    fn test_monitor_no_reset_rejects_conflicting_before() {
+        for before in ["usb-reset", "no-reset"] {
+            let command = format!("monitor --no-reset --chip esp32c6 --before {before}");
+            let args = MonitorTestParser::parse_from(command.split_whitespace()).args;
+            let mut connect_args = args.connect_args.clone();
+            let err =
+                apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("`--before {before}`")),
+                "{err}"
+            );
+            assert_eq!(connect_args.before, args.connect_args.before);
+        }
+    }
+
+    #[test]
+    fn test_monitor_no_reset_requires_chip() {
+        let args = MonitorTestParser::parse_from("monitor --no-reset".split_whitespace()).args;
+        let mut connect_args = args.connect_args.clone();
+        assert!(apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).is_err());
+    }
+
+    #[test]
+    fn test_monitor_without_no_reset_keeps_before() {
+        let args = MonitorTestParser::parse_from("monitor".split_whitespace()).args;
+        let mut connect_args = args.connect_args.clone();
+        apply_monitor_no_reset(&mut connect_args, args.monitor_args.no_reset).unwrap();
+        assert_eq!(connect_args.before, ResetBeforeOperation::DefaultReset);
     }
 
     #[test]

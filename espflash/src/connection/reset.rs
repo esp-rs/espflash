@@ -362,7 +362,9 @@ pub enum ResetBeforeOperation {
     /// synchronisation command to the chip.
     NoReset,
     /// Skips DTR/RTS control signal assignments and also skips the serial
-    /// synchronization command.
+    /// synchronization command. Requires `--chip`. `monitor --no-reset`
+    /// selects this option and sends no loader commands either, so that a
+    /// running application keeps running.
     NoResetNoSync,
     /// Reset sequence for USB-JTAG-Serial peripheral.
     UsbReset,
