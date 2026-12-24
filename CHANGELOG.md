@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `--rom-elf` is read before connecting, and a file that isn't an ELF is rejected instead of being ignored (#1200)
 - `ESPFLASH_SKIP_UPDATE_CHECK` accepts `1`/`0`, `yes`/`no` and `on`/`off`, not only `true`/`false` (#1207)
 - `--min-chip-rev` rejects minor versions above 99 and revisions above 655.35, instead of overflowing to another revision, e.g. `700.0` to v44.64, or panicking in debug builds (#1206)
 - A flash size of 256 KB or 512 KB, which the image header can't hold, gets its own error instead of `unrecognized flash ID: 0x0`. `espflash flash` checks it before connecting (#1199)

@@ -734,7 +734,7 @@ pub fn load_monitor_elfs<'a>(
     }
 
     if let Some(rom) = &monitor_args.rom_elf {
-        elfs.push(Cow::Owned(fs::read(rom).into_diagnostic()?));
+        elfs.push(Cow::Owned(read_rom_elf(rom)?));
     } else if let Some(rom) = dev_info.rom() {
         elfs.push(Cow::Owned(rom));
     }
@@ -752,6 +752,31 @@ pub fn read_monitor_elf(monitor_args: &MonitorConfigArgs) -> Result<Option<Vec<u
     fs::read(path)
         .map(Some)
         .map_err(|e| Error::FileOpenError(path.display().to_string(), e).into())
+}
+
+/// Checks that the file given with `--rom-elf`, if any, can be read and is an
+/// ELF file
+///
+/// The monitor reads it after connecting, so call this before connecting.
+pub fn check_rom_elf(monitor_args: &MonitorConfigArgs) -> Result<()> {
+    if let Some(path) = &monitor_args.rom_elf {
+        read_rom_elf(path)?;
+    }
+
+    Ok(())
+}
+
+fn read_rom_elf(path: &Path) -> Result<Vec<u8>> {
+    let data = fs::read(path).map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+    // The ROM ELFs are 32-bit; `object::File` would accept other object formats
+    if let Err(e) = ElfFile32::<Endianness>::parse(data.as_slice()) {
+        return Err(miette::miette!(
+            "`--rom-elf` '{}' is not an ELF file: {e}",
+            path.display()
+        ));
+    }
+
+    Ok(data)
 }
 
 /// Makes the monitor of a command that flashes an ELF use that ELF
@@ -791,6 +816,7 @@ pub fn serial_monitor(args: MonitorArgs, config: &Config) -> Result<()> {
     let mut connect_args = args.connect_args.clone();
     debug!("The flash stub is not used by `monitor`, `--no-stub` has no effect");
     connect_args.no_stub = true;
+    check_rom_elf(&args.monitor_args)?;
     let firmware_elf = read_monitor_elf(&args.monitor_args)?;
     let mut flasher = connect(&connect_args, config, true, true)?;
     let pid = flasher.connection().usb_pid();
@@ -1442,9 +1468,10 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
     let mut buffer = Vec::with_capacity(size.try_into().into_diagnostic()?);
     f.read_to_end(&mut buffer).into_diagnostic()?;
 
-    // Read the ELF for the monitor before connecting, so a bad path doesn't
+    // Read the ELFs for the monitor before connecting, so a bad path doesn't
     // reset the device
     let monitor_elf = if args.monitor {
+        check_rom_elf(&args.monitor_args)?;
         read_monitor_elf(&args.monitor_args)?
     } else {
         None
@@ -1647,6 +1674,31 @@ mod test {
             error.downcast_ref::<Error>(),
             Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
         ));
+    }
+
+    #[test]
+    fn test_check_rom_elf() {
+        let parse = |line: &str| MonitorConfigTestParser::parse_from(line.split_whitespace()).args;
+
+        assert!(check_rom_elf(&parse("monitor")).is_ok());
+        assert!(check_rom_elf(&parse("monitor --rom-elf tests/data/esp32s3")).is_ok());
+
+        let error = check_rom_elf(&parse("monitor --rom-elf tests/data/missing.elf")).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::FileOpenError(path, _)) if path == "tests/data/missing.elf"
+        ));
+
+        // `macho_arm64.o` is an object file, but not an ELF
+        for path in ["tests/data/README.md", "tests/data/macho_arm64.o"] {
+            let error = check_rom_elf(&parse(&format!("monitor --rom-elf {path}"))).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("`--rom-elf` '{path}' is not an ELF file")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

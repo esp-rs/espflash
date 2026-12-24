@@ -253,6 +253,9 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &monitor_args,
         args.connect_args.non_interactive,
     )?;
+    if args.flash_args.monitor {
+        check_rom_elf(&monitor_args)?;
+    }
 
     let elf_data = fs::read(&args.image).into_diagnostic()?;
     check_is_elf(&elf_data, &args.image)?;

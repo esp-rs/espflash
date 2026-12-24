@@ -328,6 +328,9 @@ fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
 fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let metadata = PackageMetadata::load(&args.build_args.package)?;
     let cargo_config = CargoConfig::load(&metadata.workspace_root, &metadata.package_root);
+    if args.flash_args.monitor {
+        check_rom_elf(&args.flash_args.monitor_args)?;
+    }
 
     let build_ctx = build(&args.build_args, &cargo_config, args.connect_args.chip)
         .wrap_err("Failed to build project")?;
