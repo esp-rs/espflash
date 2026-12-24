@@ -66,7 +66,19 @@ const MAX_ROM_BAUD: u32 = 921_600;
 /// Note that not all frequencies are supported by each target device.
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[derive(
-    Debug, Default, Clone, Copy, Hash, PartialEq, Eq, Display, VariantNames, Serialize, Deserialize,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    Hash,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Display,
+    VariantNames,
+    Serialize,
+    Deserialize,
 )]
 #[non_exhaustive]
 #[repr(u8)]
@@ -119,6 +131,16 @@ impl FlashFrequency {
                 frequency: self,
             })
         }
+    }
+
+    /// The name of the frequency on the command line, such as `80mhz`
+    pub(crate) fn cli_name(self) -> String {
+        self.to_string().trim_start_matches('_').to_lowercase()
+    }
+
+    /// The name of the frequency in `espflash.toml`, such as `80MHz`
+    pub(crate) fn config_name(self) -> String {
+        self.cli_name().replace("mhz", "MHz")
     }
 }
 

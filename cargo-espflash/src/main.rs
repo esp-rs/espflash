@@ -328,6 +328,14 @@ fn erase_parts(args: ErasePartsArgs, config: &Config) -> Result<()> {
 fn flash(args: FlashArgs, config: &Config) -> Result<()> {
     let metadata = PackageMetadata::load(&args.build_args.package)?;
     let cargo_config = CargoConfig::load(&metadata.workspace_root, &metadata.package_root);
+    // Without `--format`, the image format is only known after the build
+    check_flash_frequency(
+        args.connect_args.chip,
+        args.format.or(config.project_config.format),
+        args.flash_args.ram,
+        &args.build_args.flash_config_args,
+        config,
+    )?;
 
     let build_ctx = build(&args.build_args, &cargo_config, args.connect_args.chip)
         .wrap_err("Failed to build project")?;

@@ -27,6 +27,29 @@ use crate::{
     target::Chip,
 };
 
+/// Help for a flash frequency `chip` doesn't support: the ones it does, lowest
+/// first, by their CLI names, and how to write one in `espflash.toml`
+fn unsupported_flash_frequency_help(chip: &Chip) -> String {
+    let mut frequencies = chip
+        .flash_frequency_encodings()
+        .into_keys()
+        .collect::<Vec<_>>();
+    frequencies.sort();
+
+    let names = frequencies
+        .iter()
+        .map(|frequency| frequency.cli_name())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let highest = frequencies
+        .last()
+        .expect("every chip has flash frequencies")
+        .config_name();
+
+    // The configuration file spells them differently
+    format!("The supported frequencies are: {names} (in `espflash.toml`, use e.g. `{highest}`)")
+}
+
 // A type alias for a dynamic error that can be used in the library.
 // https://d34dl0ck.me/rust-bites-designing-error-types-in-rust-libraries/index.html
 type CoreError = Box<dyn core::error::Error + Send + Sync>;
@@ -242,8 +265,11 @@ pub enum Error {
     UnsupportedImageFlashSize(FlashSize),
 
     /// Flash frequency not supported by chip
-    #[error("The specified flash frequency '{frequency}' is not supported by the {chip}")]
-    #[diagnostic(code(espflash::unsupported_flash_frequency))]
+    #[error("The flash frequency '{}' is not supported by the {chip}", .frequency.cli_name())]
+    #[diagnostic(
+        code(espflash::unsupported_flash_frequency),
+        help("{}", unsupported_flash_frequency_help(chip))
+    )]
     UnsupportedFlashFrequency {
         /// Chip
         chip: Chip,
@@ -924,5 +950,55 @@ where
         ErrorKind::TimedOut => ConnectionError::Timeout(TimedOutCommand::default()),
         ErrorKind::NotFound => ConnectionError::DeviceNotFound,
         _ => ConnectionError::Serial(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strum::IntoEnumIterator;
+
+    use super::*;
+
+    #[test]
+    fn unsupported_flash_frequency_lists_the_supported_ones() {
+        for (chip, frequency, message, help) in [
+            (
+                Chip::Esp32s3,
+                FlashFrequency::_48Mhz,
+                "The flash frequency '48mhz' is not supported by the esp32s3",
+                "The supported frequencies are: 20mhz, 26mhz, 40mhz, 80mhz \
+                 (in `espflash.toml`, use e.g. `80MHz`)",
+            ),
+            (
+                Chip::Esp32h2,
+                FlashFrequency::_80Mhz,
+                "The flash frequency '80mhz' is not supported by the esp32h2",
+                "The supported frequencies are: 12mhz, 16mhz, 24mhz, 48mhz \
+                 (in `espflash.toml`, use e.g. `48MHz`)",
+            ),
+        ] {
+            let error = frequency.encode_flash_frequency(chip).unwrap_err();
+            assert_eq!(error.to_string(), message);
+            assert_eq!(error.help().unwrap().to_string(), help);
+        }
+
+        // Every chip has frequencies to list
+        for chip in Chip::iter() {
+            assert!(unsupported_flash_frequency_help(&chip).contains("mhz"));
+        }
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn flash_frequency_names_match_clap_and_the_config_file() {
+        use clap::ValueEnum;
+
+        for frequency in FlashFrequency::value_variants() {
+            let value = frequency.to_possible_value().unwrap();
+            assert_eq!(frequency.cli_name(), value.get_name());
+
+            let config = toml::Value::try_from(frequency).unwrap();
+            assert_eq!(config.as_str(), Some(frequency.config_name().as_str()));
+        }
     }
 }
