@@ -490,6 +490,7 @@ impl TestRunner {
         if sdm {
             self.test_board_info(chip)?;
             self.test_save_image_write_bin(Some(chip))?;
+            self.test_sdm_flash_size()?;
             self.test_hold_in_reset()?;
             self.test_reset()?;
             self.test_list_ports(false)?;
@@ -539,6 +540,7 @@ impl TestRunner {
                 "save-image" | "write-bin" | "save-image-write-bin" => {
                     self.test_save_image_write_bin(Some(chip))
                 }
+                "sdm-flash-size" => self.test_sdm_flash_size(),
                 "hold-in-reset" => self.test_hold_in_reset(),
                 "reset" => self.test_reset(),
                 "list-ports" => self.test_list_ports(false),
@@ -1458,6 +1460,26 @@ impl TestRunner {
 
         log::info!("read-flash test passed");
         Ok(())
+    }
+
+    /// Tests that writing past 2 MB in Secure Download Mode needs, and works
+    /// with, `--flash-size`
+    fn test_sdm_flash_size(&self) -> Result<()> {
+        let pattern_file = self.tests_dir.join("sdm-pattern.bin");
+        fs::write(&pattern_file, [0x5A; 0x1000])?;
+        let pattern_file = pattern_file.to_str().unwrap();
+
+        self.run_failing_command_test(
+            &["write-bin", "0x200000", pattern_file],
+            &["espflash::secure_download_flash_size_required"],
+            "write-bin past 2 MB without a flash size",
+        )?;
+        self.run_simple_command_test(
+            &["write-bin", "--flash-size", "4mb", "0x200000", pattern_file],
+            Some(&["Binary successfully written to flash!"]),
+            self.timeout,
+            "write-bin past 2 MB with a flash size",
+        )
     }
 
     /// Tests saving an image to the flash memory

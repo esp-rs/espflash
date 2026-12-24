@@ -376,6 +376,16 @@ pub enum Error {
         size: u32,
     },
 
+    /// A write past the first 2 MB in Secure Download Mode needs a flash size
+    #[error("Writing past 2 MB in Secure Download Mode requires the flash size")]
+    #[diagnostic(
+        code(espflash::secure_download_flash_size_required),
+        help(
+            "The flash size can't be detected in Secure Download Mode, set it with `--flash-size` or with `size` under `[flash]` in `espflash.toml`"
+        )
+    )]
+    SecureDownloadFlashSizeRequired,
+
     /// A flash region extends past the end of the flash
     #[error(
         "The region of {size:#x} bytes at {offset:#x} extends past the end of the {flash_size} flash"
