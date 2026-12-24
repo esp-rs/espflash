@@ -610,8 +610,9 @@ impl Flasher {
 
         let detected_chip = if connection.before_operation() != ResetBeforeOperation::NoResetNoSync
         {
-            // Detect which chip we are connected to.
-            let detected_chip = match connection.detect_chip(use_stub) {
+            // Detect which chip we are connected to. The stub is not loaded
+            // yet, so the ROM loader answers unless a stub was already running.
+            let detected_chip = match connection.detect_chip(stub_running) {
                 Ok(detected_chip) => detected_chip,
                 Err(e) => return Err(Box::new((e, connection))),
             };
@@ -1810,6 +1811,57 @@ mod tests {
         let (result, sdm) = detect_sdm_with(reject);
         assert!(result.is_ok(), "{result:?}");
         assert!(sdm);
+    }
+
+    #[test]
+    fn esp32s2_connects_in_secure_download_mode() {
+        let (mut device_port, host_port) = Port::pair().unwrap();
+        device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
+        let port_info = UsbPortInfo {
+            vid: 0,
+            pid: 0,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        };
+        let connection = Connection::new(
+            host_port,
+            port_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::NoReset,
+            115_200,
+        );
+        // Answers like the ESP32-S2 ROM loader until the host closes its port
+        thread::spawn(move || {
+            // The ROM loader's reply to `Sync` has a value other than 0
+            let mut sync = response(CommandType::Sync, 0, 0);
+            sync[5] = 0x07;
+            // `SECURE_DOWNLOAD_ENABLE` flag, no chip ID, 4 status bytes
+            let mut info = vec![0xc0, 0x01, CommandType::GetSecurityInfo as u8, 16, 0];
+            info.extend([0, 0, 0, 0, 0x04]);
+            info.extend([0; 15]);
+            info.push(0xc0);
+
+            let mut frame = Vec::new();
+            let mut byte = [0];
+            while device_port.read_exact(&mut byte).is_ok() {
+                frame.push(byte[0]);
+                if frame.len() == 1 || byte[0] != 0xc0 {
+                    continue;
+                }
+                let reply = match frame[2] {
+                    ty if ty == CommandType::Sync as u8 => sync.repeat(8),
+                    ty if ty == CommandType::GetSecurityInfo as u8 => info.clone(),
+                    _ => response(CommandType::Sync, 1, 0x05),
+                };
+                frame.clear();
+                device_port.write_all(&reply).unwrap();
+            }
+        });
+
+        let flasher = Flasher::connect(connection, true, false, false, None, None).unwrap();
+        assert_eq!(flasher.chip(), Chip::Esp32s2);
+        assert!(flasher.secure_download_mode());
     }
 
     #[test]

@@ -96,6 +96,18 @@ impl SecurityInfo {
             false
         }
     }
+
+    /// Returns the chip this security info identifies, if any.
+    fn chip(&self) -> Result<Option<Chip>, Error> {
+        match self.chip_id {
+            Some(chip_id) => Chip::try_from(chip_id as u16).map(Some),
+            // Like esptool, assume an ESP32-S2: no other chip that supports
+            // Secure Download Mode leaves out the chip ID, and the ROM loader
+            // does not allow reading the magic value in this mode.
+            None if self.security_flag_status("SECURE_DOWNLOAD_ENABLE") => Ok(Some(Chip::Esp32s2)),
+            None => Ok(None),
+        }
+    }
 }
 
 impl TryFrom<&[u8]> for SecurityInfo {
@@ -859,14 +871,14 @@ impl Connection {
         &mut self,
         use_stub: bool,
     ) -> Result<crate::target::Chip, crate::error::Error> {
-        match self.security_info(use_stub) {
-            Ok(info) if info.chip_id.is_some() => {
-                let chip_id = info.chip_id.unwrap() as u16;
-                let chip = Chip::try_from(chip_id)?;
+        let chip = match self.security_info(use_stub) {
+            Ok(info) => info.chip()?,
+            Err(_) => None,
+        };
 
-                Ok(chip)
-            }
-            _ => {
+        match chip {
+            Some(chip) => Ok(chip),
+            None => {
                 // Fall back to reading the magic value from the chip
                 let magic = if use_stub {
                     self.with_timeout(CommandType::ReadReg.timeout(), |connection| {
@@ -994,6 +1006,40 @@ mod encoder {
 
         fn flush(&mut self) -> std::io::Result<()> {
             self.writer.flush()
+        }
+    }
+}
+
+#[cfg(test)]
+mod security_info_tests {
+    use super::*;
+
+    /// Chip identified by a `GetSecurityInfo` payload with the given flags,
+    /// followed by `rest` after the key purposes.
+    fn chip(flags: u32, rest: &[u32]) -> Option<Chip> {
+        let mut payload = flags.to_le_bytes().to_vec();
+        payload.extend([0; 8]);
+        payload.extend(rest.iter().flat_map(|word| word.to_le_bytes()));
+        SecurityInfo::try_from(&payload[..])
+            .unwrap()
+            .chip()
+            .unwrap()
+    }
+
+    #[test]
+    fn missing_chip_id_in_secure_download_mode_is_an_esp32s2() {
+        assert_eq!(chip(1 << 2, &[]), Some(Chip::Esp32s2));
+    }
+
+    #[test]
+    fn missing_chip_id_outside_secure_download_mode_identifies_no_chip() {
+        assert_eq!(chip(0, &[]), None);
+    }
+
+    #[test]
+    fn chip_id_identifies_the_chip() {
+        for flags in [0, 1 << 2] {
+            assert_eq!(chip(flags, &[13, 0]), Some(Chip::Esp32c6));
         }
     }
 }
