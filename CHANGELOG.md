@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 - `cargo espflash flash` builds the project and checks the image and the arguments before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 - Commands that the ROM loader rejects in Secure Download Mode, e.g. `read-flash` and `erase-flash`, fail with an error that says they are not available in this mode (#1211)
+- Connecting to an ESP32-S2 in Secure Download Mode no longer fails with `The bootloader does not support the ReadReg command`
 
 ### Removed
 
