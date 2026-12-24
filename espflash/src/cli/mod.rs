@@ -16,7 +16,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, Read, Write},
     num::ParseIntError,
     path::{Path, PathBuf},
 };
@@ -1292,31 +1292,16 @@ pub fn make_image_format_with_chip_revision<'a>(
 ) -> Result<ImageFormat<'a>, Error> {
     let image_format: ImageFormat<'a> = match image_format_kind {
         ImageFormatKind::EspIdf => {
-            let mut args = idf_format_args.unwrap_or_default();
-            // Set bootloader path with precedence
-            if args.bootloader.is_none() {
-                args.bootloader = config
-                    .project_config
-                    .idf_format_args
-                    .bootloader
-                    .clone()
-                    .or(build_ctx_bootloader);
-            }
-
-            // Set partition table path with precedence
-            if args.partition_table.is_none() {
-                args.partition_table = config
-                    .project_config
-                    .idf_format_args
-                    .partition_table
-                    .clone()
-                    .or(build_ctx_partition_table);
-            }
+            let args = idf_format_args.unwrap_or_default();
+            // The files found in the build come last
+            let (bootloader, partition_table) = idf_file_paths(&args, config);
+            let bootloader = bootloader.or(build_ctx_bootloader.as_deref());
+            let partition_table = partition_table.or(build_ctx_partition_table.as_deref());
             IdfBootloaderFormat::new_with_chip_revision(
                 elf_data,
                 flash_data,
-                args.partition_table.as_deref(),
-                args.bootloader.as_deref(),
+                partition_table,
+                bootloader,
                 args.partition_table_offset,
                 args.target_app_partition.as_deref(),
                 chip_revision,
@@ -1330,6 +1315,22 @@ pub fn make_image_format_with_chip_revision<'a>(
     };
 
     Ok(image_format)
+}
+
+/// The paths of the bootloader and the partition table from the arguments, or
+/// else from the configuration file
+fn idf_file_paths<'a>(
+    args: &'a IdfFormatArgs,
+    config: &'a Config,
+) -> (Option<&'a Path>, Option<&'a Path>) {
+    let project = &config.project_config.idf_format_args;
+
+    (
+        args.bootloader.as_deref().or(project.bootloader.as_deref()),
+        args.partition_table
+            .as_deref()
+            .or(project.partition_table.as_deref()),
+    )
 }
 
 /// Warns about the ESP-IDF specific settings of the configuration file, which
@@ -1522,6 +1523,44 @@ pub fn ensure_chip_compatibility(chip: Chip, elf: Option<&[u8]>) -> Result<()> {
         }
         .into()),
     }
+}
+
+/// Checks that the bootloader and partition table files of an ESP-IDF image
+/// can be read, before connecting
+///
+/// The paths come from the arguments or the config file, the same precedence
+/// as [make_image_format]. The partition table is parsed later, once the flash
+/// size is known.
+///
+/// `--ram` uses neither file, so nothing is checked.
+pub fn check_idf_files(
+    format: ImageFormatKind,
+    ram: bool,
+    idf_format_args: &IdfFormatArgs,
+    config: &Config,
+) -> Result<()> {
+    if ram || format != ImageFormatKind::EspIdf {
+        return Ok(());
+    }
+
+    let (bootloader, partition_table) = idf_file_paths(idf_format_args, config);
+    for path in [bootloader, partition_table].into_iter().flatten() {
+        fs::metadata(path)
+            .and_then(|metadata| {
+                if metadata.is_dir() {
+                    // Opening a directory succeeds on Linux and macOS
+                    Err(io::ErrorKind::IsADirectory.into())
+                } else if metadata.is_file() {
+                    File::open(path).map(drop)
+                } else {
+                    // A pipe can only be read once, when the image is built
+                    Ok(())
+                }
+            })
+            .map_err(|e| Error::FileOpenError(path.display().to_string(), e))?;
+    }
+
+    Ok(())
 }
 
 /// Checks that the header of an ESP-IDF image can describe the flash size
@@ -1781,6 +1820,85 @@ mod test {
         assert!(check_image_flash_size(DirectBoot, false, &from_cli, &from_config).is_ok());
         assert!(check_image_flash_size(EspIdf, true, &from_cli, &no_config).is_ok());
         assert!(check_image_flash_size(EspIdf, true, &no_args, &from_config).is_ok());
+    }
+
+    #[test]
+    fn test_check_idf_files() {
+        use ImageFormatKind::{DirectBoot, EspIdf};
+
+        let missing = |path: &str| IdfFormatArgs {
+            bootloader: Some(path.into()),
+            ..Default::default()
+        };
+        let check = |format, args: &IdfFormatArgs, config: &Config| {
+            check_idf_files(format, false, args, config).map_err(|e| {
+                match e.downcast_ref::<Error>() {
+                    Some(Error::FileOpenError(path, _)) => path.clone(),
+                    _ => panic!("unexpected error: {e}"),
+                }
+            })
+        };
+        let config = Config::default();
+
+        assert_eq!(check(EspIdf, &IdfFormatArgs::default(), &config), Ok(()));
+        assert_eq!(
+            check(EspIdf, &missing("tests/data/missing.bin"), &config),
+            Err("tests/data/missing.bin".to_owned())
+        );
+        let table = IdfFormatArgs {
+            partition_table: Some("tests/data/missing.csv".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            check(EspIdf, &table, &config),
+            Err("tests/data/missing.csv".to_owned())
+        );
+        // A directory can't be read as a file
+        assert_eq!(
+            check(EspIdf, &missing("tests/data"), &config),
+            Err("tests/data".to_owned())
+        );
+        // Existing files pass, and other formats don't use the files
+        assert_eq!(
+            check(EspIdf, &missing("tests/data/esp32s3"), &config),
+            Ok(())
+        );
+        assert_eq!(
+            check(DirectBoot, &missing("tests/data/missing.bin"), &config),
+            Ok(())
+        );
+
+        // The config file is used when the argument isn't given
+        let mut from_config = Config::default();
+        from_config.project_config.idf_format_args.partition_table =
+            Some("tests/data/missing.csv".into());
+        assert_eq!(
+            check(EspIdf, &IdfFormatArgs::default(), &from_config),
+            Err("tests/data/missing.csv".to_owned())
+        );
+
+        // `--ram` doesn't use the files
+        assert!(check_idf_files(EspIdf, true, &table, &config).is_ok());
+        assert!(check_idf_files(EspIdf, true, &IdfFormatArgs::default(), &from_config).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_idf_files_does_not_consume_a_pipe() {
+        use std::os::fd::AsRawFd;
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"partition table").unwrap();
+        drop(writer);
+
+        let path = PathBuf::from(format!("/dev/fd/{}", reader.as_raw_fd()));
+        let args = IdfFormatArgs {
+            partition_table: Some(path.clone()),
+            ..Default::default()
+        };
+        check_idf_files(ImageFormatKind::EspIdf, false, &args, &Config::default()).unwrap();
+
+        assert_eq!(fs::read(path).unwrap(), b"partition table");
     }
 
     #[test]

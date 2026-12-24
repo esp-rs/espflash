@@ -266,6 +266,7 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         &args.flash_args.erase_parts,
         &args.flash_args.erase_data_parts,
     )?;
+    check_idf_files(format, args.flash_args.ram, &args.idf_format_args, config)?;
     check_image_flash_size(format, args.flash_args.ram, &args.flash_config_args, config)?;
 
     // A RAM image does not go through the second-stage bootloader
