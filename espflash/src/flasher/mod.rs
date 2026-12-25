@@ -1852,4 +1852,44 @@ mod tests {
         );
         assert!(!sdm);
     }
+
+    #[test]
+    fn unsupported_command_error_mentions_secure_download_mode() {
+        for (sdm, message) in [
+            (false, "The bootloader does not support the ReadReg command"),
+            (
+                true,
+                "The ReadReg command is not available in Secure Download Mode",
+            ),
+        ] {
+            let (mut device_port, host_port) = Port::pair().unwrap();
+            device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
+            let port_info = UsbPortInfo {
+                vid: 0,
+                pid: 0,
+                serial_number: None,
+                manufacturer: None,
+                product: None,
+            };
+            let mut connection = Connection::new(
+                host_port,
+                port_info,
+                ResetAfterOperation::HardReset,
+                ResetBeforeOperation::NoReset,
+                115_200,
+            );
+            connection.secure_download_mode = sdm;
+            let device = thread::spawn(move || {
+                reject(&mut device_port);
+                device_port
+            });
+
+            let result = connection.read_reg(CHIP_DETECT_MAGIC_REG_ADDR);
+            drop(device.join().unwrap());
+            let Err(Error::RomError(error)) = result else {
+                panic!("expected a ROM error, got {result:?}");
+            };
+            assert_eq!(error.to_string(), message);
+        }
+    }
 }

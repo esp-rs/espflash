@@ -29,6 +29,7 @@ use esp_idf_part::{DataType, Partition, PartitionTable};
 use indicatif::{HumanCount, ProgressBar, style::ProgressStyle};
 use log::{debug, info, warn};
 use miette::{IntoDiagnostic, Result, WrapErr};
+use object::{Endianness, read::elf::ElfFile32};
 use serde::{Deserialize, Serialize};
 use serialport::{FlowControl, SerialPortInfo, SerialPortType, UsbPortInfo};
 
@@ -639,31 +640,19 @@ pub fn completions(args: &CompletionsArgs, app: &mut clap::Command, bin_name: &s
 
 /// Parses chip revision from string to major * 100 + minor format
 pub fn parse_chip_rev(chip_rev: &str) -> Result<u16> {
-    let mut split = chip_rev.split('.');
-
-    let parse_or_error = |value: Option<&str>| {
-        value
-            .ok_or_else(|| Error::ParseChipRevError {
+    chip_rev
+        .split_once('.')
+        .and_then(|(major, minor)| {
+            let major: u16 = major.parse().ok()?;
+            let minor = minor.parse().ok().filter(|&minor| minor <= 99)?;
+            major.checked_mul(100)?.checked_add(minor)
+        })
+        .ok_or_else(|| {
+            Error::ParseChipRevError {
                 chip_rev: chip_rev.to_string(),
-            })
-            .and_then(|v| {
-                v.parse::<u16>().map_err(|_| Error::ParseChipRevError {
-                    chip_rev: chip_rev.to_string(),
-                })
-            })
-    };
-
-    let major = parse_or_error(split.next())?;
-    let minor = parse_or_error(split.next())?;
-
-    if split.next().is_some() {
-        return Err(Error::ParseChipRevError {
-            chip_rev: chip_rev.to_string(),
-        }
-        .into());
-    }
-
-    Ok(major * 100 + minor)
+            }
+            .into()
+        })
 }
 
 /// Print information about a chip
@@ -1609,6 +1598,13 @@ pub fn check_idf_args(
     Ok(())
 }
 
+/// Checks that the file is a valid 32-bit ELF image.
+pub fn check_is_elf(data: &[u8], image: &Path) -> Result<(), Error> {
+    ElfFile32::<Endianness>::parse(data)
+        .map(|_| ())
+        .map_err(|e| Error::NotAnElf(image.to_path_buf(), e.into()))
+}
+
 mod test {
     use clap::Parser;
 
@@ -1888,6 +1884,35 @@ mod test {
     }
 
     #[test]
+    fn test_check_is_elf() {
+        let elf = Path::new("tests/data/esp_hal_direct_boot_s3.elf");
+        let data = fs::read(elf).unwrap();
+
+        // Valid ELF
+        assert!(check_is_elf(&data, elf).is_ok());
+
+        // Valid header, but the rest is truncated
+        assert!(matches!(
+            check_is_elf(&data[..100], elf),
+            Err(Error::NotAnElf(_, _))
+        ));
+
+        // 64-bit ELF
+        let elf64 = Path::new("tests/data/x86_64_linux.elf");
+        assert!(matches!(
+            check_is_elf(&fs::read(elf64).unwrap(), elf64),
+            Err(Error::NotAnElf(_, _))
+        ));
+
+        // Not an ELF
+        let img = Path::new("tests/data/esp_hal_direct_boot_s3.img");
+        assert!(matches!(
+            check_is_elf(&fs::read(img).unwrap(), img),
+            Err(Error::NotAnElf(_, _))
+        ));
+    }
+
+    #[test]
     fn test_errors_keep_code_and_help() {
         #[derive(Parser)]
         struct EraseRegionParser {
@@ -1959,5 +1984,16 @@ mod test {
         assert!(check_output_file(&dir).is_err());
         assert!(check_output_file(&dir.join("out.bin")).is_ok());
         assert!(check_output_file(Path::new("out.bin")).is_ok());
+    }
+
+    #[test]
+    fn parse_chip_rev_rejects_revisions_it_cannot_encode() {
+        for (chip_rev, expected) in [("0.0", 0), ("3.1", 301), ("1.99", 199), ("655.35", 65535)] {
+            assert_eq!(parse_chip_rev(chip_rev).unwrap(), expected, "{chip_rev}");
+        }
+
+        for chip_rev in ["1.100", "655.36", "656.0", "700.0", "1", "1.", "1.2.3"] {
+            assert!(parse_chip_rev(chip_rev).is_err(), "{chip_rev}");
+        }
     }
 }
