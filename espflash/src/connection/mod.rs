@@ -707,7 +707,12 @@ impl Connection {
                     {
                         sleep(UNSUPPORTED_COMMAND_DRAIN_TIME);
                         connection.serial.clear(serialport::ClearBuffer::Input)?;
-                        return Err(Error::RomError(Box::new(UnsupportedCommand(ty))));
+                        let error = if connection.secure_download_mode {
+                            UnsupportedCommand::SecureDownloadMode(ty)
+                        } else {
+                            UnsupportedCommand::Rom(ty)
+                        };
+                        return Err(Error::RomError(Box::new(error)));
                     }
                     _ => continue,
                 }

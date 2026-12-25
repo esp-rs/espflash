@@ -2,7 +2,14 @@
 
 #[cfg(feature = "serialport")]
 use std::fmt::{Display, Formatter};
-use std::{array::TryFromSliceError, io, num::ParseIntError, ops::Range, str::Utf8Error};
+use std::{
+    array::TryFromSliceError,
+    io,
+    num::ParseIntError,
+    ops::Range,
+    path::PathBuf,
+    str::Utf8Error,
+};
 
 use miette::Diagnostic;
 #[cfg(feature = "serialport")]
@@ -287,6 +294,14 @@ pub enum Error {
         help("Try running `cargo clean` and rebuilding the image")
     )]
     InvalidElf(#[source] CoreError),
+
+    /// Provided file is not a valid 32-bit ELF file
+    #[error("{0} is not a valid 32-bit ELF file")]
+    #[diagnostic(
+        code(espflash::not_an_elf),
+        help("If this is a raw binary, use `write-bin` to write it to flash")
+    )]
+    NotAnElf(PathBuf, #[source] CoreError),
 
     /// Supplied ELF image contains an invalid application descriptor
     #[error("Supplied ELF image contains an invalid application descriptor")]
@@ -820,12 +835,16 @@ impl RomError {
     }
 }
 
-/// A command that the ROM loader does not support, e.g. in Secure Download
-/// Mode.
+/// A command that the ROM loader does not support.
 #[derive(Clone, Copy, Debug, Error)]
-#[error("The bootloader does not support the {0} command")]
 #[cfg(feature = "serialport")]
-pub(crate) struct UnsupportedCommand(pub(crate) CommandType);
+pub(crate) enum UnsupportedCommand {
+    #[error("The bootloader does not support the {0} command")]
+    Rom(CommandType),
+
+    #[error("The {0} command is not available in Secure Download Mode")]
+    SecureDownloadMode(CommandType),
+}
 
 /// Missing partition error.
 #[cfg(feature = "cli")]
