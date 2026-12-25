@@ -25,6 +25,11 @@ const SUPPORTED_CHIPS: [&str; 13] = [
 /// Chips with direct-boot test firmware
 const DIRECT_BOOT_CHIPS: [&str; 2] = ["esp32c6", "esp32s3"];
 
+/// Chips with `flash --ram` test firmware
+const RAM_CHIPS: [&str; 6] = [
+    "esp32c2", "esp32c5", "esp32c6", "esp32c61", "esp32h2", "esp32s3",
+];
+
 /// Espressif USB vendor ID
 const ESPRESSIF_VID: u16 = 0x303a;
 /// USB product ID of the USB-Serial-JTAG peripheral
@@ -515,6 +520,9 @@ impl TestRunner {
             if DIRECT_BOOT_CHIPS.contains(&chip) {
                 self.test_direct_boot(chip)?;
             }
+            if RAM_CHIPS.contains(&chip) {
+                self.test_ram(chip)?;
+            }
             self.test_watchdog_reset(chip)?;
             self.test_monitor(chip)?;
         }
@@ -551,6 +559,7 @@ impl TestRunner {
             "board-info" => self.test_board_info(chip),
             "flash" => self.test_flash(Some(chip), false),
             "direct-boot" => self.test_direct_boot(chip),
+            "ram" => self.test_ram(chip),
             "monitor" => self.test_monitor(chip),
             "watchdog-reset" => self.test_watchdog_reset(chip),
             "erase-flash" => self.test_erase_flash(),
@@ -906,6 +915,37 @@ impl TestRunner {
             "ESP-IDF flashing over direct-boot",
         )?;
 
+        Ok(())
+    }
+
+    /// Tests `flash --ram` with the flash stub and with the ROM loader.
+    ///
+    /// The firmware has to run from RAM without the monitor resetting the
+    /// device into the application in flash. It doesn't configure the console,
+    /// so its output only arrives at the monitor's baud rate if the UART is
+    /// left at that rate. Its `.text` and `.blob` segments are not multiples
+    /// of 4 bytes long, and it checks the content of `.blob`.
+    pub fn test_ram(&self, chip: &str) -> Result<()> {
+        if !RAM_CHIPS.contains(&chip) {
+            return Err(format!("No `flash --ram` test firmware for {chip}").into());
+        }
+        log::info!("Running flash --ram test for chip: {chip}");
+
+        let app = self.app(&format!("{chip}_ram"));
+        // The first lines can arrive before the monitor changes the baud rate
+        // of the port, so wait for the third one
+        let expected = ["Hello from RAM! #3 blob=ok"];
+        for loader in [None, Some("--no-stub")] {
+            let mut args = vec!["flash", "--ram", "--monitor", "--non-interactive"];
+            args.extend(loader);
+            args.push(&app);
+            self.run_timed_transfer_command_test(
+                &args,
+                Some(&expected),
+                self.timeout,
+                &args[..args.len() - 1].join(" "),
+            )?;
+        }
         Ok(())
     }
 

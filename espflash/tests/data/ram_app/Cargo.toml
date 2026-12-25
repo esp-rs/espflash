@@ -1,0 +1,23 @@
+[package]
+edition = "2024"
+name    = "ram_app"
+version = "0.1.0"
+
+# Not part of the espflash workspace
+[workspace]
+
+[features]
+esp32c2  = []
+esp32c5  = []
+esp32c6  = []
+esp32c61 = []
+esp32h2  = []
+esp32s3  = []
+# Serial console the firmware prints to
+uart = []
+usb  = []
+
+[profile.release]
+opt-level = "s"
+panic     = "abort"
+strip     = "debuginfo"

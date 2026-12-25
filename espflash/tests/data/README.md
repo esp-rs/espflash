@@ -168,6 +168,24 @@ cargo +esp build --release --target xtensa-esp32s3-none-elf --features esp32s3,u
 cargo +esp build --release --target xtensa-esp32s3-none-elf --features esp32s3,usb
 ```
 
+The `${CHIP}_ram` and `${CHIP}_ram_usb` elf files under this folder are built from the `ram_app` crate, for `$CHIP` in `esp32c2`, `esp32c5`, `esp32c6`, `esp32c61`, `esp32h2` and `esp32s3`. They are used in the `flash --ram` HIL test. The firmware is linked to RAM, clear of the flash stub, and prints `Hello from RAM! #<n> blob=ok` to UART0 or USB-Serial-JTAG without configuring them. It only reaches the monitor if espflash leaves the UART at the monitor's baud rate. Its `.text` and `.blob` segments are not multiples of 4 bytes long, and the last 0x1800-byte block of `.blob` is 1 byte long; the firmware checks the content of `.blob`. The project is not generated, as esp-hal can't link an application to RAM only. Build the elf files from `ram_app`:
+```
+for chip in esp32c2 esp32c5 esp32c6 esp32c61 esp32h2; do
+  target=riscv32imac-unknown-none-elf
+  [ $chip = esp32c2 ] && target=riscv32imc-unknown-none-elf
+  cargo +stable build --release --target $target --features $chip,uart
+  cp target/$target/release/ram_app ../${chip}_ram
+  [ $chip = esp32c2 ] && continue
+  cargo +stable build --release --target $target --features $chip,usb
+  cp target/$target/release/ram_app ../${chip}_ram_usb
+done
+cargo +esp build --release -Zbuild-std=core --target xtensa-esp32s3-none-elf --features esp32s3,uart
+cp target/xtensa-esp32s3-none-elf/release/ram_app ../esp32s3_ram
+cargo +esp build --release -Zbuild-std=core --target xtensa-esp32s3-none-elf --features esp32s3,usb
+cp target/xtensa-esp32s3-none-elf/release/ram_app ../esp32s3_ram_usb
+```
+Another chip needs its UART0 and USB-Serial-JTAG addresses in `src/main.rs` and its RAM addresses in `build.rs`, clear of the flash stub's text, data and BSS (`espflash/resources/stubs/$CHIP.toml`), of their aliases on chips that map the same memory at instruction and data bus addresses, and of the ROM's memory.
+
 The `esp32h4` and `esp32h4_usb` elf files under this folder have been generated using `esp-generate@2.0.0` with the esp-hal template at [`831fff24bd`](https://github.com/esp-rs/esp-hal/tree/831fff24bd76d1e3384539341ecbb7232cb5783e/template), as no esp-hal release supports the ESP32-H4 yet. The template has no `esp32h4` chip option, so generate the project for the ESP32-H2:
 ```
 esp-generate --headless --template esp-rs/esp-hal -o esp32h2 esp32h4
