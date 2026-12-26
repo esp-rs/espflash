@@ -367,8 +367,15 @@ impl Chip {
     /// it survives every reset except a power-on, so a hard or watchdog reset
     /// would land in download mode again. esptool clears it before a hard
     /// reset. Errors are only logged, so the reset still goes ahead.
+    ///
+    /// Does nothing in Secure Download Mode, where the ROM loader rejects
+    /// writing registers.
     #[cfg(feature = "serialport")]
     pub(crate) fn clear_force_download_boot(&self, connection: &mut Connection) {
+        if connection.secure_download_mode {
+            return;
+        }
+
         // `RTC_CNTL_OPTION1`, `LP_AON_SYS_CFG` or `LP_SYSTEM_REG_SYS_CTRL`,
         // from ESP-IDF's register headers.
         let (reg, mask) = match self {
@@ -400,7 +407,7 @@ impl Chip {
     /// TODO: Revisit if we need this when ECO3 is out
     #[cfg(feature = "serialport")]
     pub(crate) fn restore_clocks_before_reset(&self, connection: &mut Connection) {
-        if *self != Chip::Esp32h21 {
+        if *self != Chip::Esp32h21 || connection.secure_download_mode {
             return;
         }
 
