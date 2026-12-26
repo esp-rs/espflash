@@ -1110,6 +1110,18 @@ mod tests {
         assert!(!sync_detects_stub(response(CommandType::Sync, 0x2012_0707)));
     }
 
+    #[test]
+    fn preparing_a_reset_writes_no_registers_in_secure_download_mode() {
+        let (mut connection, device_port) = connection();
+        connection.secure_download_mode = true;
+
+        // The only chip where both write registers
+        Chip::Esp32h21.clear_force_download_boot(&mut connection);
+        Chip::Esp32h21.restore_clocks_before_reset(&mut connection);
+
+        assert_eq!(device_port.bytes_to_read().unwrap(), 0);
+    }
+
     /// Writes `data` to the device port every `TIMEOUT / 4`, which keeps every
     /// single read within the serial timeout, for `TIMEOUT * 20`.
     fn stream(device: &mut Port, data: &[u8]) {
