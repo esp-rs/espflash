@@ -1722,7 +1722,9 @@ mod read_flash_tests {
 #[cfg(all(test, unix, feature = "serialport"))]
 mod tests {
     use std::{
+        fs,
         io::{Read, Write},
+        sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
 
@@ -1730,6 +1732,161 @@ mod tests {
 
     use super::*;
     use crate::connection::reset::ResetAfterOperation;
+
+    struct TestOutput(PathBuf);
+
+    impl TestOutput {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "espflash-read-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(b"old backup").unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestOutput {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn write_stub_frame(device: &mut Port, payload: &[u8]) {
+        let mut frame = vec![0xc0];
+        for &byte in payload {
+            match byte {
+                0xc0 => frame.extend_from_slice(&[0xdb, 0xdc]),
+                0xdb => frame.extend_from_slice(&[0xdb, 0xdd]),
+                _ => frame.push(byte),
+            }
+        }
+        frame.push(0xc0);
+        device.write_all(&frame).unwrap();
+    }
+
+    // Each chunk may be followed by an expected cumulative byte-count ACK.
+    fn read_flash_from_stub(
+        chunks: &[(&[u8], Option<u32>)],
+        digest: Option<&[u8]>,
+    ) -> (Result<(), Error>, Vec<u8>) {
+        let (mut device_port, mut host_port) = Port::pair().unwrap();
+        device_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
+        host_port.set_timeout(DEFAULT_TIMEOUT).unwrap();
+        let port_info = UsbPortInfo {
+            vid: 0,
+            pid: 0,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        };
+        let mut connection = Connection::new(
+            host_port,
+            port_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::NoReset,
+            115_200,
+        );
+        connection.stub_running = true;
+        let mut flasher = Flasher {
+            connection,
+            chip: Chip::Esp32c6,
+            chip_revision: None,
+            flash_size: Some(FlashSize::_4Mb),
+            spi_params: SpiAttachParams::default(),
+            use_stub: true,
+            verify: true,
+            skip: false,
+        };
+        let output = TestOutput::new();
+        let result = thread::scope(|scope| {
+            let device = scope.spawn(move || {
+                let mut decoder = slip_codec::SlipDecoder::new();
+                let mut request = Vec::new();
+                decoder.decode(&mut device_port, &mut request).unwrap();
+                assert_eq!(request[1], CommandType::ReadFlash as u8);
+                assert_eq!(
+                    &request[8..],
+                    &[0, 0x10, 0, 0, 6, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0]
+                );
+
+                write_stub_frame(
+                    &mut device_port,
+                    &[1, CommandType::ReadFlash as u8, 2, 0, 0, 0, 0, 0, 0, 0],
+                );
+                for &(chunk, ack) in chunks {
+                    write_stub_frame(&mut device_port, chunk);
+                    if let Some(count) = ack {
+                        let mut ack = Vec::new();
+                        decoder.decode(&mut device_port, &mut ack).unwrap();
+                        assert_eq!(ack, count.to_le_bytes());
+                    }
+                }
+                if let Some(digest) = digest {
+                    write_stub_frame(&mut device_port, digest);
+                }
+                // Keep the PTY open until the host has processed its last
+                // frame.
+                device_port
+            });
+            let result = flasher.read_flash(0x1000, 6, 4, 1, output.0.clone());
+            drop(device.join().unwrap());
+            result
+        });
+        (result, fs::read(&output.0).unwrap())
+    }
+
+    #[test]
+    fn read_flash_writes_only_verified_data() {
+        let data = [1, 0xc0, 0xdb, 4, 5, 6];
+        let digest = Md5::digest(data);
+        let (result, file) = read_flash_from_stub(
+            &[(&data[..4], Some(4)), (&data[4..], Some(6))],
+            Some(&digest),
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(file, data);
+    }
+
+    #[test]
+    fn read_flash_preserves_existing_file_on_invalid_transfer() {
+        let (result, file) = read_flash_from_stub(&[(&[1, 2, 3], None)], None);
+        assert!(
+            matches!(result, Err(Error::CorruptData(4, 3))),
+            "{result:?}"
+        );
+        assert_eq!(file, b"old backup");
+
+        let (result, file) =
+            read_flash_from_stub(&[(&[1, 2, 3, 4], Some(4)), (&[5, 6, 7], None)], None);
+        assert!(
+            matches!(result, Err(Error::ReadMoreThanExpected)),
+            "{result:?}"
+        );
+        assert_eq!(file, b"old backup");
+
+        let chunks = [(&[1, 2, 3, 4][..], Some(4)), (&[5, 6][..], Some(6))];
+        let (result, file) = read_flash_from_stub(&chunks, Some(&[0; 15]));
+        assert!(
+            matches!(result, Err(Error::IncorrectDigestLength(15))),
+            "{result:?}"
+        );
+        assert_eq!(file, b"old backup");
+
+        let (result, file) = read_flash_from_stub(&chunks, Some(&[0; 16]));
+        assert!(
+            matches!(result, Err(Error::DigestMismatch(_, _))),
+            "{result:?}"
+        );
+        assert_eq!(file, b"old backup");
+    }
 
     #[test]
     fn flash_sizes_below_1mb_have_their_own_error() {
