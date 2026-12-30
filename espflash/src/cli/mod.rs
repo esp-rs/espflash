@@ -892,14 +892,14 @@ pub fn save_elf_as_image<'a>(
             image.resize(flash_size.size() as usize, 0xff);
         }
 
-        fs::write(image_path, image).into_diagnostic()?;
+        fs::write(&image_path, image).map_err(file_error(&image_path))?;
     } else {
         match image_format.ota_segments().as_slice() {
-            [single] => fs::write(&image_path, &single.data).into_diagnostic()?,
+            [single] => fs::write(&image_path, &single.data).map_err(file_error(&image_path))?,
             parts => {
                 for part in parts {
                     let part_path = format!("{:#x}_{}", part.addr, image_path.display());
-                    fs::write(part_path, &part.data).into_diagnostic()?
+                    fs::write(&part_path, &part.data).map_err(file_error(&part_path))?
                 }
             }
         }
@@ -1094,6 +1094,10 @@ fn erase_partition(flasher: &mut Flasher, part: &Partition) -> Result<()> {
     Ok(flasher.erase_region(offset, size)?)
 }
 
+fn file_error(path: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error {
+    move |e| Error::FileOpenError(path.as_ref().display().to_string(), e)
+}
+
 /// Returns an error if a file cannot be written at `path` because `path` is a
 /// directory or its directory does not exist.
 fn check_output_file(path: &Path) -> Result<(), Error> {
@@ -1169,7 +1173,7 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
 
         // Use either stdout or a file if provided for the output.
         let mut writer: Box<dyn Write> = if let Some(output) = args.output {
-            Box::new(fs::File::create(output).into_diagnostic()?)
+            Box::new(fs::File::create(&output).map_err(file_error(&output))?)
         } else {
             Box::new(std::io::stdout())
         };
@@ -1178,12 +1182,12 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
             .write_all(&table.to_bin().into_diagnostic()?)
             .into_diagnostic()?;
     } else if args.to_csv {
-        let input = fs::read(&args.partition_table).into_diagnostic()?;
+        let input = fs::read(&args.partition_table).map_err(file_error(&args.partition_table))?;
         let table = PartitionTable::try_from_bytes(input).into_diagnostic()?;
 
         // Use either stdout or a file if provided for the output.
         let mut writer: Box<dyn Write> = if let Some(output) = args.output {
-            Box::new(fs::File::create(output).into_diagnostic()?)
+            Box::new(fs::File::create(&output).map_err(file_error(&output))?)
         } else {
             Box::new(std::io::stdout())
         };
@@ -1192,7 +1196,7 @@ pub fn partition_table(args: PartitionTableArgs) -> Result<()> {
             .write_all(table.to_csv().into_diagnostic()?.as_bytes())
             .into_diagnostic()?;
     } else {
-        let input = fs::read(&args.partition_table).into_diagnostic()?;
+        let input = fs::read(&args.partition_table).map_err(file_error(&args.partition_table))?;
         let table = PartitionTable::try_from(input).into_diagnostic()?;
 
         pretty_print(table);
@@ -1436,7 +1440,7 @@ pub fn write_bin(args: WriteBinArgs, config: &Config) -> Result<()> {
     )?;
 
     // Load the file to be flashed
-    let mut f = File::open(&args.file).into_diagnostic()?;
+    let mut f = File::open(&args.file).map_err(file_error(&args.file))?;
 
     let size = f.metadata().into_diagnostic()?.len();
     let mut buffer = Vec::with_capacity(size.try_into().into_diagnostic()?);
