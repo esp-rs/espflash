@@ -254,7 +254,8 @@ fn flash(args: FlashArgs, config: &Config) -> Result<()> {
         args.connect_args.non_interactive,
     )?;
 
-    let elf_data = fs::read(&args.image).into_diagnostic()?;
+    let elf_data = fs::read(&args.image)
+        .map_err(|e| Error::FileOpenError(args.image.display().to_string(), e))?;
     check_is_elf(&elf_data, &args.image)?;
 
     let format = resolve_image_format(args.format, config, &elf_data, args.force)?;

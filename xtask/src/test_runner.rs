@@ -716,6 +716,58 @@ impl TestRunner {
             "save-image options",
         )?;
 
+        let partition_bin = partition_bin.to_str().unwrap();
+        for (args, file) in [
+            (vec!["flash", "missing.elf"], "missing.elf"),
+            (vec!["write-bin", "0x0", "missing.bin"], "missing.bin"),
+            (
+                vec!["save-image", "--chip", chip, &app, "missing/app.bin"],
+                "missing/app.bin",
+            ),
+            (
+                vec![
+                    "save-image",
+                    "--merge",
+                    "--chip",
+                    chip,
+                    &app,
+                    "missing/app.bin",
+                ],
+                "missing/app.bin",
+            ),
+            (vec!["partition-table", "missing.csv"], "missing.csv"),
+            (
+                vec!["partition-table", "--to-csv", "missing.bin"],
+                "missing.bin",
+            ),
+            (
+                vec![
+                    "partition-table",
+                    "--to-csv",
+                    "--output",
+                    "missing/table.csv",
+                    partition_bin,
+                ],
+                "missing/table.csv",
+            ),
+            (
+                vec![
+                    "partition-table",
+                    "--to-binary",
+                    "--output",
+                    "missing/table.bin",
+                    partition_csv,
+                ],
+                "missing/table.bin",
+            ),
+        ] {
+            self.run_failing_command_test(
+                &args,
+                &[&format!("Failed to open file: {file}")],
+                &format!("{} with a missing file", args[0]),
+            )?;
+        }
+
         Ok(())
     }
 
