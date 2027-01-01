@@ -849,17 +849,26 @@ pub(crate) enum UnsupportedCommand {
 /// Missing partition error.
 #[cfg(feature = "cli")]
 #[derive(Debug, Diagnostic, Error)]
-#[error("Missing partition")]
+#[error("No partition named `{label}` in the partition table")]
 #[diagnostic(
     code(espflash::partition_table::missing_partition),
-    help("Partition table must contain the partition of type `{0}` to be erased")
+    help("The partition table has these partitions: {available}")
 )]
-pub(crate) struct MissingPartition(String);
+pub(crate) struct MissingPartition {
+    label: String,
+    available: String,
+}
 
 #[cfg(feature = "cli")]
-impl From<String> for MissingPartition {
-    fn from(part: String) -> Self {
-        MissingPartition(part)
+impl MissingPartition {
+    pub(crate) fn new(label: String, partition_table: &esp_idf_part::PartitionTable) -> Self {
+        let available = partition_table
+            .partitions()
+            .iter()
+            .map(|part| part.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        MissingPartition { label, available }
     }
 }
 
