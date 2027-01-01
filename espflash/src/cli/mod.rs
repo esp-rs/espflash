@@ -1058,7 +1058,7 @@ pub fn partitions_to_erase(
     for label in erase_parts.into_iter().flatten() {
         let part = partition_table
             .find(label.as_str())
-            .ok_or_else(|| MissingPartition::from(label))?;
+            .ok_or_else(|| MissingPartition::new(label, partition_table))?;
         parts.insert(part.offset(), part.clone());
     }
 
@@ -1680,6 +1680,22 @@ mod test {
         // The same file, spelled differently
         let same = Path::new("./tests/data/esp32c6_backtrace");
         assert_eq!(ignored_elf_warning(Some(same), image, true), None);
+    }
+
+    #[test]
+    fn test_partitions_to_erase_unknown_label() {
+        let table = parse_partition_table(Path::new("tests/data/partitions.csv")).unwrap();
+
+        let error =
+            partitions_to_erase(Some(&table), Some(vec!["nope".to_string()]), None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "No partition named `nope` in the partition table"
+        );
+        assert_eq!(
+            error.help().unwrap().to_string(),
+            "The partition table has these partitions: nvs, phy_init, factory"
+        );
     }
 
     #[test]
