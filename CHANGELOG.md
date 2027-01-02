@@ -88,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `espflash flash` checks that the file is an ELF and, for `esp-idf` images, that it has an app descriptor before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 - `cargo espflash flash` builds the project and checks the image and the arguments before connecting, instead of resetting the device into the bootloader and then failing (#1197)
 - Commands that the ROM loader rejects in Secure Download Mode, e.g. `read-flash` and `erase-flash`, fail with an error that says they are not available in this mode (#1211)
-- `--flash-freq 80mhz` is written to ESP32-C6 images with the value that esptool uses, as the ROM sets a wrong clock divider for the previous one (#NNNN)
-- `--flash-freq` rejects frequencies that esptool does not support on a chip: 26 MHz on ESP32-C5, ESP32-C6, ESP32-C61 and ESP32-S31, and 12 and 16 MHz on ESP32-H21 and ESP32-H4 (#NNNN)
+- `--flash-freq 80mhz` is written to ESP32-C6 images with the value that esptool uses, as the ROM sets a wrong clock divider for the previous one (#1219)
+- `--flash-freq` rejects frequencies that esptool does not support on a chip: 26 MHz on ESP32-C5, ESP32-C6, ESP32-C61 and ESP32-S31, and 12 and 16 MHz on ESP32-H21 and ESP32-H4 (#1219)
 
 ### Removed
 
