@@ -1242,13 +1242,21 @@ impl Chip {
     pub fn flash_frequency_encodings(&self) -> HashMap<FlashFrequency, u8> {
         use FlashFrequency::*;
 
-        HashMap::from(match self {
-            Chip::Esp32h2 | Chip::Esp32h21 | Chip::Esp32h4 => {
-                [(_12Mhz, 0x2), (_16Mhz, 0x1), (_24Mhz, 0x0), (_48Mhz, 0xF)]
+        let encodings: &[_] = match self {
+            Chip::Esp32h2 => &[(_12Mhz, 0x2), (_16Mhz, 0x1), (_24Mhz, 0x0), (_48Mhz, 0xF)],
+            Chip::Esp32h21 | Chip::Esp32h4 => &[(_24Mhz, 0x0), (_48Mhz, 0xF)],
+            Chip::Esp32c2 => &[(_15Mhz, 0x2), (_20Mhz, 0x1), (_30Mhz, 0x0), (_60Mhz, 0xF)],
+            // The ROM sets a wrong clock divider for 0xF, so esptool writes 0x0 for 80 MHz too
+            Chip::Esp32c6 => &[(_20Mhz, 0x2), (_40Mhz, 0x0), (_80Mhz, 0x0)],
+            Chip::Esp32c5 | Chip::Esp32c61 | Chip::Esp32s31 => {
+                &[(_20Mhz, 0x2), (_40Mhz, 0x0), (_80Mhz, 0xF)]
             }
-            Chip::Esp32c2 => [(_15Mhz, 0x2), (_20Mhz, 0x1), (_30Mhz, 0x0), (_60Mhz, 0xF)],
-            _ => [(_20Mhz, 0x2), (_26Mhz, 0x1), (_40Mhz, 0x0), (_80Mhz, 0xf)],
-        })
+            Chip::Esp32 | Chip::Esp32c3 | Chip::Esp32p4 | Chip::Esp32s2 | Chip::Esp32s3 => {
+                &[(_20Mhz, 0x2), (_26Mhz, 0x1), (_40Mhz, 0x0), (_80Mhz, 0xF)]
+            }
+        };
+
+        encodings.iter().copied().collect()
     }
 
     /// Write size for flashing operations when using the ROM loader.
@@ -2459,6 +2467,30 @@ mod tests {
     #[test]
     fn other_chips_keep_their_metadata_windows() {
         assert!(!Chip::Esp32c5.addr_is_flash(0x5000_0000));
+    }
+
+    #[test]
+    fn flash_frequencies_match_esptool() {
+        use FlashFrequency::*;
+
+        let encode = |chip: Chip, freq: FlashFrequency| freq.encode_flash_frequency(chip).ok();
+
+        assert_eq!(encode(Chip::Esp32c6, _80Mhz), Some(0x0));
+        for chip in [Chip::Esp32c5, Chip::Esp32c61, Chip::Esp32s31, Chip::Esp32s3] {
+            assert_eq!(encode(chip, _80Mhz), Some(0xF), "{chip}");
+        }
+
+        for chip in [Chip::Esp32c5, Chip::Esp32c6, Chip::Esp32c61, Chip::Esp32s31] {
+            assert_eq!(encode(chip, _26Mhz), None, "{chip}");
+        }
+        for chip in [Chip::Esp32h21, Chip::Esp32h4] {
+            assert_eq!(encode(chip, _12Mhz), None, "{chip}");
+            assert_eq!(encode(chip, _16Mhz), None, "{chip}");
+        }
+
+        for chip in Chip::iter() {
+            assert!(encode(chip, chip.default_flash_frequency()).is_some(), "{chip}");
+        }
     }
 
     #[cfg(feature = "serialport")]
